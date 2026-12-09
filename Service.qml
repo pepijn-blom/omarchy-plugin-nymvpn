@@ -36,7 +36,7 @@ Item {
   property bool diagnosing: false
   property string diagnosticSummary: ""
   property string statusText: "Checking…"
-  property string state: "Unknown"
+  property string tunnelState: "Unknown"
   property string entryCountry: ""
   property string exitCountry: ""
   property bool accountSet: false
@@ -136,7 +136,7 @@ Item {
     sentry = parsed.sentry === true
     networkStats = parsed.networkStats === true
     statusText = String(parsed.statusText || (installed ? "Disconnected" : "Not installed"))
-    state = String(parsed.state || "Unknown")
+    tunnelState = String(parsed.state || "Unknown")
     entryCountry = String(parsed.entryCountry || "")
     exitCountry = String(parsed.exitCountry || "")
     accountSet = parsed.accountSet === true
@@ -267,7 +267,7 @@ Item {
       _reconnectRetries = 0
       autoReconnectTimer.stop()
     }
-    if (parsed.state) state = String(parsed.state)
+    if (parsed.state) tunnelState = String(parsed.state)
     if (parsed.statusText) statusText = String(parsed.statusText)
     if (parsed.bandwidthExceeded !== undefined) bandwidthExceeded = parsed.bandwidthExceeded === true
     if (parsed.lastError !== undefined) lastError = String(parsed.lastError || "")
@@ -300,7 +300,7 @@ Item {
   }
 
   function checkAutoRecovery() {
-    if (!_userIntentConnected || running || connecting || state !== "Error" || _reconnectRetries >= 3) return
+    if (!_userIntentConnected || running || connecting || tunnelState !== "Error" || _reconnectRetries >= 3) return
     if (!autoReconnectTimer.running && !actionProcess.running) {
       autoReconnectTimer.interval = _reconnectRetries === 0 ? 3000 : 8000
       autoReconnectTimer.start()
@@ -313,7 +313,7 @@ Item {
       hardDisconnect()
       return true
     }
-    if (state === "Error") {
+    if (tunnelState === "Error") {
       return connectVpn()
     }
     if (active || running) {
@@ -334,7 +334,7 @@ Item {
     autoReconnectTimer.stop()
     _desired = 1
     connecting = true
-    if (state === "Error") {
+    if (tunnelState === "Error") {
       // nym-vpnd requires clearing a faulted error state with disconnect --wait
       // before it will accept a new connect. Queue disconnect first, then connect.
       runAction(["nym-vpnc", "disconnect", "--wait"])
@@ -726,7 +726,7 @@ Item {
     interval: 3000
     repeat: false
     onTriggered: {
-      if (root._userIntentConnected && !root.running && !root.connecting && root.state === "Error" && root._reconnectRetries < 3) {
+      if (root._userIntentConnected && !root.running && !root.connecting && root.tunnelState === "Error" && root._reconnectRetries < 3) {
         root._reconnectRetries += 1
         root.connectVpn()
       }

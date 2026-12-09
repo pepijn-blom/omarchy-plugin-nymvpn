@@ -1,12 +1,13 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Horizontal rule that idles as a 1px divider and, while the tunnel is
 // up, jitters into a noisy soundwave — cover traffic as static.
 Item {
   id: root
 
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property bool active: false
   property bool connecting: false
   property bool mixnet: false

@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -30,8 +30,8 @@ Panel {
     "Guarding routes"
   ]
   readonly property string heroPhraseText: activePhrases[phraseIndex % activePhrases.length]
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color iconColor: nym.active ? foreground : dim
@@ -426,7 +426,7 @@ Panel {
       nym.hardDisconnect()
       return true
     }
-    if (nym.state === "Error") {
+    if (nym.tunnelState === "Error") {
       return nym.connectVpn()
     }
     if (nym.active || nym.running) {
@@ -493,7 +493,7 @@ Panel {
     settings: root.settings
   }
 
-  IpcHandler {
+  ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -721,6 +721,7 @@ Panel {
           }
 
           Text {
+            textFormat: Text.PlainText
             visible: nym.actionStatus !== "" || nym.lastError !== ""
             width: parent.width
             text: nym.actionStatus !== "" ? nym.actionStatus : nym.lastError
@@ -731,7 +732,7 @@ Panel {
           }
 
           Row {
-            visible: nym.installed && (nym.connecting || nym.state === "Error" || (nym.lastError !== "" && nym.lastError !== nym.blockMessage))
+            visible: nym.installed && (nym.connecting || nym.tunnelState === "Error" || (nym.lastError !== "" && nym.lastError !== nym.blockMessage))
             width: parent.width
             spacing: Style.space(8)
 
@@ -1443,6 +1444,7 @@ Panel {
                         spacing: Style.space(8)
 
                         Text {
+                          textFormat: Text.PlainText
                           text: root.splitNames[index]
                           color: root.foreground
                           font.family: root.fontFamily
@@ -1451,6 +1453,7 @@ Panel {
                         }
 
                         Text {
+                          textFormat: Text.PlainText
                           text: {
                             var attached = Model.attachedCount(root.splitNames[index], nym.splitAttached)
                             if (attached > 0) {
@@ -1573,6 +1576,7 @@ Panel {
     spacing: Style.space(8)
 
     Text {
+      textFormat: Text.PlainText
       text: label
       color: root.foreground
       opacity: 0.6
@@ -1584,6 +1588,7 @@ Panel {
       height: 1
     }
     Text {
+      textFormat: Text.PlainText
       text: value
       color: urgent ? root.urgent : root.foreground
       font.family: root.fontFamily

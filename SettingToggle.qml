@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Labeled toggle row with a question-mark help icon and popup explanation bubble.
@@ -14,8 +15,8 @@ BorderSurface {
   property bool checked: false
   property bool hasCursor: false
   property bool rounded: Style.cornerRadius > 0
-  property color foreground: Color.foreground
-  property color accent: Color.accent
+  property color foreground: Commons.Color.foreground
+  property color accent: Commons.Color.accent
   property string fontFamily: Style.font.family
   property real titleSize: Style.font.subtitle
   property real descriptionSize: Style.font.caption
@@ -145,6 +146,7 @@ BorderSurface {
 
                 Text {
                   id: tipText
+                  textFormat: Text.PlainText
                   width: Style.space(280)
                   text: root.help
                   color: helpTip.panelForeground
@@ -207,6 +209,7 @@ BorderSurface {
 
         Text {
           id: helpText
+          textFormat: Text.PlainText
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
