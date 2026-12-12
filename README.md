@@ -23,10 +23,15 @@
 
 ### Interface Overview
 
-| Active Tunnel & Quota Monitor | Advanced Privacy & Process Bypass |
+| Home Control Panel | Split Tunneling |
 | :---: | :---: |
-| <img src="docs/screenshots/panel-connected.png" width="375" alt="NymVPN Connected Panel" /> | <img src="docs/screenshots/settings-and-bypass.png" width="375" alt="NymVPN Settings and Process Split Tunneling" /> |
-| <sub><i>Connected WireGuard state, live data allowance meter, profile presets, and routing hops.</i></sub> | <sub><i>Granular privacy controls, daemon reconciliations, and split-tunnel bypass managers.</i></sub> |
+| <img src="docs/screenshots/panel-home.png" width="375" alt="NymVPN Home Control Panel" /> | <img src="docs/screenshots/split-tunneling.png" width="375" alt="NymVPN Split Tunneling" /> |
+| <sub><i>Profile & inline Fast/Mixnet mode switcher, Auto/Random entry & exit dropdowns, allowance meter, and slide-over menu.</i></sub> | <sub><i>Master toggle, desktop app catalog with icons, Direct vs. Via NymVPN segmented controls, and wrapper/PID tracking.</i></sub> |
+
+| Mixnet Tuning | Settings Hub |
+| :---: | :---: |
+| <img src="docs/screenshots/mixnet-tuning.png" width="375" alt="NymVPN Mixnet Tuning" /> | <img src="docs/screenshots/settings.png" width="375" alt="NymVPN Settings Hub" /> |
+| <sub><i>Live expected packet rate & RTT latency preview, continuous traffic rate, cover traffic multiplier, and mixing delay.</i></sub> | <sub><i>Privacy & tunnel toggles alongside Anti-censorship, DNS customization, App & wallet proxy, and Your account subscreens.</i></sub> |
 
 </div>
 

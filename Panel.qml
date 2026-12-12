@@ -713,7 +713,7 @@ Panel {
           width: slideViewport.width
           height: slideViewport.height
           x: root.stackDepth === 0 ? 0 : -width * 0.22
-          opacity: root.stackDepth === 0 ? 1.0 : 0.2
+          opacity: root.stackDepth === 0 ? 1.0 : 0.0
           enabled: root.stackDepth === 0
           visible: opacity > 0.01
 
@@ -1465,7 +1465,7 @@ Panel {
           width: slideViewport.width
           height: slideViewport.height
           x: root.stackDepth === 0 ? width : (root.stackDepth === 1 ? 0 : -width * 0.22)
-          opacity: root.stackDepth === 1 ? 1.0 : (root.stackDepth > 1 ? 0.2 : 0.0)
+          opacity: root.stackDepth === 1 ? 1.0 : 0.0
           enabled: root.stackDepth === 1
           visible: root.stackDepth >= 1 || x < width - 1
 
