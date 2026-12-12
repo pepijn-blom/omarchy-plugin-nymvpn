@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "pepijn-blom.nymvpn",
   "name": "NymVPN",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "author": "Pepijn Blom",
   "license": "MIT",
   "description": "NymVPN status, connect/disconnect, entry and exit country switching, split-tunnel process bypass, and fair-use data usage in the Omarchy bar.",
@@ -37,7 +37,13 @@
       "geoExclusionCountries": "",
       "sentry": false,
       "networkStats": false,
-      "splitExclude": ["netbird", "ssh"]
+      "splitEnabled": true,
+      "splitExclude": ["netbird", "ssh"],
+      "bridgeMode": "off",
+      "transportPreference": "auto",
+      "frontingMode": "onRetry",
+      "socks5Port": 1080,
+      "httpRpcPort": 8545
     },
     "schema": [
       {
@@ -142,8 +148,15 @@
         "key": "geoExclusionCountries",
         "type": "string",
         "label": "Geo-exclusion countries",
-        "description": "Space-separated ISO country codes to bypass. Daemon v2026.12.2 only accepts CN and RU.",
+        "description": "Space-separated ISO country codes to bypass (e.g. CN RU).",
         "defaultValue": ""
+      },
+      {
+        "key": "splitEnabled",
+        "type": "boolean",
+        "label": "Enable split tunneling",
+        "description": "Allow excluded apps and processes to bypass NymVPN and connect directly.",
+        "defaultValue": true
       },
       {
         "key": "sentry",

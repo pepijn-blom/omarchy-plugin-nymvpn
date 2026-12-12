@@ -10,12 +10,26 @@ function defaultStatus() {
     twoHop: false,
     ipv6: true,
     circumvention: false,
+    bridgeMode: "off",
+    transportPreference: "auto",
+    frontingMode: "onRetry",
     gatewayIndependence: false,
     lanAllow: true,
     adBlock: false,
     customDns: false,
+    customDnsList: [],
+    defaultDnsList: [],
+    defaultDnsQuad9: true,
     entryCountry: "",
     exitCountry: "",
+    connectedEntryCountry: "",
+    connectedExitCountry: "",
+    entryAuto: false,
+    exitAuto: false,
+    entryExcludeUser: false,
+    exitExcludeUser: false,
+    entryRandom: false,
+    exitRandom: false,
     residentialExit: false,
     accountSet: false,
     bandwidthExceeded: false,
@@ -24,6 +38,9 @@ function defaultStatus() {
     resetUtc: "",
     quotaKnown: false,
     quotaPercent: 0,
+    subscriptionStatus: "",
+    subscriptionValidUntilUtc: "",
+    remainingDevices: 0,
     entryCountries: [],
     exitCountries: [],
     recentEntry: [],
@@ -35,6 +52,18 @@ function defaultStatus() {
     geoExclusionCountries: "",
     sentry: false,
     networkStats: false,
+    autoConnect: false,
+    mixnetLoopCoverDelay: null,
+    mixnetAveragePacketDelay: null,
+    mixnetMessageSendingDelay: null,
+    mixnetDisablePoissonRate: false,
+    mixnetDisableBackgroundCover: false,
+    socks5State: "Disabled",
+    socks5Enabled: false,
+    socks5Listen: "",
+    httpRpcListen: "",
+    socks5Error: "",
+    socks5Connections: 0,
     splitSupported: true,
     splitExclude: [],
     splitAttached: []
@@ -198,6 +227,45 @@ function asRunningProcesses(value) {
   return rows
 }
 
+function asNullableInt(value) {
+  if (value === undefined || value === null || value === "") return null
+  var num = Number(value)
+  if (!isFinite(num)) return null
+  return Math.round(num)
+}
+
+function asStringList(value) {
+  if (!Array.isArray(value)) return []
+  var out = []
+  var seen = {}
+  for (var i = 0; i < value.length; i++) {
+    var item = String(value[i] || "").trim()
+    if (item === "" || seen[item]) continue
+    seen[item] = true
+    out.push(item)
+  }
+  return out
+}
+
+function asBridgeMode(value, circumvention) {
+  var s = String(value || "").trim().toLowerCase()
+  if (s === "auto" || s === "on" || s === "off") return s
+  return circumvention === true ? "on" : "off"
+}
+
+function asTransportPref(value) {
+  var s = String(value || "").trim().toLowerCase()
+  if (s === "quic" || s === "tls" || s === "ssh") return s
+  return "auto"
+}
+
+function asFrontingMode(value) {
+  var s = String(value || "").trim().toLowerCase()
+  if (s === "always") return "always"
+  if (s === "off") return "off"
+  return "onRetry"
+}
+
 function parseStatus(raw) {
   var text = String(raw || "").trim()
   if (text === "") return defaultStatus()
@@ -215,12 +283,26 @@ function parseStatus(raw) {
     next.twoHop = asBool(parsed.twoHop, next.twoHop)
     next.ipv6 = asBool(parsed.ipv6, next.ipv6)
     next.circumvention = asBool(parsed.circumvention, next.circumvention)
+    next.bridgeMode = asBridgeMode(parsed.bridgeMode, next.circumvention)
+    next.transportPreference = asTransportPref(parsed.transportPreference)
+    next.frontingMode = asFrontingMode(parsed.frontingMode)
     next.gatewayIndependence = asBool(parsed.gatewayIndependence, next.gatewayIndependence)
     next.lanAllow = asBool(parsed.lanAllow, next.lanAllow)
     next.adBlock = asBool(parsed.adBlock, next.adBlock)
     next.customDns = asBool(parsed.customDns, next.customDns)
+    next.customDnsList = asStringList(parsed.customDnsList)
+    next.defaultDnsList = asStringList(parsed.defaultDnsList)
+    next.defaultDnsQuad9 = asBool(parsed.defaultDnsQuad9, next.defaultDnsQuad9)
     next.entryCountry = asCountryCode(parsed.entryCountry)
     next.exitCountry = asCountryCode(parsed.exitCountry)
+    next.connectedEntryCountry = asCountryCode(parsed.connectedEntryCountry)
+    next.connectedExitCountry = asCountryCode(parsed.connectedExitCountry)
+    next.entryAuto = asBool(parsed.entryAuto, false)
+    next.exitAuto = asBool(parsed.exitAuto, false)
+    next.entryExcludeUser = asBool(parsed.entryExcludeUser, false)
+    next.exitExcludeUser = asBool(parsed.exitExcludeUser, false)
+    next.entryRandom = asBool(parsed.entryRandom, false)
+    next.exitRandom = asBool(parsed.exitRandom, false)
     next.residentialExit = asBool(parsed.residentialExit, next.residentialExit)
     next.accountSet = asBool(parsed.accountSet, next.accountSet)
     next.bandwidthExceeded = asBool(parsed.bandwidthExceeded, next.bandwidthExceeded)
@@ -229,6 +311,9 @@ function parseStatus(raw) {
     next.resetUtc = asString(parsed.resetUtc, "")
     next.quotaKnown = asBool(parsed.quotaKnown, next.quotaKnown)
     next.quotaPercent = asNumber(parsed.quotaPercent, 0)
+    next.subscriptionStatus = asString(parsed.subscriptionStatus, "")
+    next.subscriptionValidUntilUtc = asString(parsed.subscriptionValidUntilUtc, "")
+    next.remainingDevices = Math.max(0, Math.round(asNumber(parsed.remainingDevices, 0)))
     next.entryCountries = asCountryRows(parsed.entryCountries)
     next.exitCountries = asCountryRows(parsed.exitCountries)
     next.recentEntry = asCountryCodes(parsed.recentEntry)
@@ -240,6 +325,18 @@ function parseStatus(raw) {
     next.geoExclusionCountries = asString(parsed.geoExclusionCountries, next.geoExclusionCountries)
     next.sentry = asBool(parsed.sentry, next.sentry)
     next.networkStats = asBool(parsed.networkStats, next.networkStats)
+    next.autoConnect = asBool(parsed.autoConnect, false)
+    next.mixnetLoopCoverDelay = asNullableInt(parsed.mixnetLoopCoverDelay)
+    next.mixnetAveragePacketDelay = asNullableInt(parsed.mixnetAveragePacketDelay)
+    next.mixnetMessageSendingDelay = asNullableInt(parsed.mixnetMessageSendingDelay)
+    next.mixnetDisablePoissonRate = asBool(parsed.mixnetDisablePoissonRate, false)
+    next.mixnetDisableBackgroundCover = asBool(parsed.mixnetDisableBackgroundCover, false)
+    next.socks5State = asString(parsed.socks5State, "Disabled")
+    next.socks5Enabled = asBool(parsed.socks5Enabled, false)
+    next.socks5Listen = asString(parsed.socks5Listen, "")
+    next.httpRpcListen = asString(parsed.httpRpcListen, "")
+    next.socks5Error = asString(parsed.socks5Error, "")
+    next.socks5Connections = Math.max(0, Math.round(asNumber(parsed.socks5Connections, 0)))
     next.splitSupported = asBool(parsed.splitSupported, next.splitSupported)
     next.splitExclude = asProcessNames(parsed.splitExclude)
     next.splitAttached = asAttached(parsed.splitAttached)
@@ -311,6 +408,52 @@ function countryLabel(code, options) {
     if (String(rows[i].value) === key) return String(rows[i].label || key)
   }
   return key
+}
+
+function gatewaySelectorValue(country, isAuto, excludeUser, isRandom) {
+  var code = asCountryCode(country)
+  if (code !== "") return code
+  if (isRandom === true) return "random"
+  if (isAuto === true && excludeUser === true) return "auto-foreign"
+  return "auto"
+}
+
+function locationOptions(countries, extras, opts) {
+  var cfg = opts && typeof opts === "object" ? opts : {}
+  var kind = cfg.kind === "exit" ? "exit" : "entry"
+  var selectedValue = String(cfg.selectedValue || "")
+  var connectedCountry = asCountryCode(cfg.connectedCountry)
+  var running = cfg.running === true
+  var countryRows = countryOptions(countries, extras)
+  var connectedName = (running && connectedCountry !== "")
+    ? countryLabel(connectedCountry, countryRows)
+    : ""
+
+  var specials = [
+    {
+      value: "auto",
+      label: (selectedValue === "auto" && connectedName !== "")
+        ? ("Auto · " + connectedName)
+        : "Auto",
+      description: kind === "exit" ? "Closest automatic exit" : "Closest automatic entry"
+    },
+    {
+      value: "auto-foreign",
+      label: (selectedValue === "auto-foreign" && connectedName !== "")
+        ? ("Auto (Foreign) · " + connectedName)
+        : "Auto · Different jurisdiction",
+      description: kind === "exit" ? "Excludes your & entry country" : "Excludes your country"
+    },
+    {
+      value: "random",
+      label: (selectedValue === "random" && connectedName !== "")
+        ? ("Random · " + connectedName)
+        : "Random",
+      description: "Randomized gateway"
+    }
+  ]
+
+  return specials.concat(countryRows)
 }
 
 function isMnemonicShape(value) {
@@ -428,6 +571,390 @@ function resetLabel(resetUtc, nowMs) {
   return "Resets " + value.slice(0, 10)
 }
 
+function deriveProfileState(cfg) {
+  if (!cfg || typeof cfg !== "object") return "fastest"
+  var entryCountry = asCountryCode(cfg.entryCountry)
+  var exitCountry = asCountryCode(cfg.exitCountry)
+  if (entryCountry !== "" || exitCountry !== "") return "custom"
+
+  var twoHop = cfg.twoHop === true
+  var entryAuto = cfg.entryAuto === true
+  var exitAuto = cfg.exitAuto === true
+  var entryEx = cfg.entryExcludeUser === true
+  var exitEx = cfg.exitExcludeUser === true
+  var entryRand = cfg.entryRandom === true
+  var exitRand = cfg.exitRandom === true
+  var frontingAlways = asFrontingMode(cfg.frontingMode) === "always"
+  var circumvention = cfg.circumvention === true
+
+  if (!twoHop) {
+    if (entryAuto && exitAuto && entryEx && exitEx && !frontingAlways) return "most-private"
+    return "custom"
+  }
+  if (entryRand && (exitRand || (exitAuto && exitEx)) && !frontingAlways) return "random"
+  if (entryAuto && exitAuto && entryEx && exitEx) {
+    return (frontingAlways || circumvention) ? "safest" : "custom"
+  }
+  if (entryAuto && exitAuto && !entryEx && !exitEx) {
+    return frontingAlways ? "custom" : "fastest"
+  }
+  return "custom"
+}
+
+function mixnetExpectedLatencyMs(averagePacketDelay) {
+  var d = (averagePacketDelay === null || averagePacketDelay === undefined)
+    ? 15
+    : Math.max(0, Math.min(200, Number(averagePacketDelay) || 0))
+  var latency = 2 * (6 * 50 + 3 * d)
+  return Math.round(latency / 10) * 10
+}
+
+function mixnetPacketRateLabel(messageSendingDelay, disablePoissonRate) {
+  if (disablePoissonRate === true) return "Unthrottled"
+  var d = (messageSendingDelay === null || messageSendingDelay === undefined)
+    ? 20
+    : Number(messageSendingDelay)
+  if (!isFinite(d)) return "Up to 1 Mbps"
+  if (d <= 10) return "Up to 2 Mbps"
+  if (d <= 20) return "Up to 1 Mbps"
+  return "Up to 0.7 Mbps"
+}
+
+function mixnetSummaryText(cfg) {
+  if (!cfg || typeof cfg !== "object") return "1 Mbps · 690 ms"
+  var rate = cfg.disablePoissonRate === true
+    ? "Unthrottled"
+    : mixnetPacketRateLabel(cfg.messageSendingDelay, false).replace("Up to ", "")
+  var rtt = mixnetExpectedLatencyMs(cfg.averagePacketDelay)
+  return rate + " · " + rtt + " ms"
+}
+
+function formatConnectedRoute(opts) {
+  if (!opts || typeof opts !== "object") return "Disconnected"
+  if (opts.connecting === true) return "Connecting…"
+  if (opts.running !== true) return opts.statusText ? String(opts.statusText) : "Disconnected"
+  var mode = opts.twoHop === true ? "Fast" : "Mixnet"
+  var entry = asCountryCode(opts.connectedEntryCountry) || asCountryCode(opts.entryCountry)
+  if (entry === "") entry = opts.entryRandom ? "Random" : "Auto"
+  var exit = asCountryCode(opts.connectedExitCountry) || asCountryCode(opts.exitCountry)
+  if (exit === "") exit = opts.exitRandom ? "Random" : "Auto"
+  return mode + " · " + entry + " → " + exit
+}
+
+var MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+]
+
+function formatDateLabel(isoUtc) {
+  var raw = String(isoUtc || "").trim()
+  if (raw === "") return ""
+  var ms = Date.parse(raw)
+  if (!isFinite(ms)) return raw
+  var d = new Date(ms)
+  return d.getUTCDate() + " " + MONTH_NAMES[d.getUTCMonth()] + " " + d.getUTCFullYear()
+}
+
+function parseDesktopApps(raw) {
+  var text = String(raw || "").trim()
+  if (text === "") return []
+  try {
+    var parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.apps)) return []
+    var rows = []
+    var seen = {}
+    for (var i = 0; i < parsed.apps.length; i++) {
+      var row = parsed.apps[i]
+      if (!row || typeof row !== "object") continue
+      var execName = asProcessName(row.execName)
+      var name = asString(row.name, "").trim()
+      if (execName === "" || name === "" || seen[execName]) continue
+      seen[execName] = true
+      var aliases = asProcessNames(row.aliases || [execName])
+      if (aliases.indexOf(execName) < 0) aliases.unshift(execName)
+      rows.push({
+        id: asString(row.id, execName),
+        name: name,
+        execName: execName,
+        execPath: asString(row.execPath, ""),
+        icon: asString(row.icon, ""),
+        aliases: aliases
+      })
+    }
+    rows.sort(function(a, b) { return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) })
+    return rows
+  } catch (e) {
+    return []
+  }
+}
+
+function _pathBasename(p) {
+  var s = String(p || "").trim()
+  var idx = s.lastIndexOf("/")
+  return idx >= 0 ? s.slice(idx + 1).toLowerCase() : s.toLowerCase()
+}
+
+function _sectionLetterFor(label) {
+  var ch = String(label || "").trim().charAt(0).toUpperCase()
+  return /^[A-Z]$/.test(ch) ? ch : "#"
+}
+
+function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrappers) {
+  var appRows = Array.isArray(apps) ? apps : []
+  var procRows = asRunningProcesses(runningProcesses)
+  var rules = asProcessNames(excludedNames)
+  var attachedRows = asAttached(attached)
+  var wrapperList = asProcessNames(wrappers)
+
+  var wrapperSet = {}
+  for (var w = 0; w < wrapperList.length; w++) wrapperSet[wrapperList[w]] = true
+
+  var ruleSet = {}
+  for (var r = 0; r < rules.length; r++) ruleSet[rules[r]] = true
+
+  var attachedMap = {}
+  for (var a = 0; a < attachedRows.length; a++) {
+    attachedMap[attachedRows[a].name] = attachedRows[a].pids
+  }
+
+  var claimedProcs = {}
+  var claimedRules = {}
+  var items = []
+
+  function findRunningPids(needles) {
+    var pids = []
+    var seenPid = {}
+    for (var i = 0; i < procRows.length; i++) {
+      var proc = procRows[i]
+      var exeBase = _pathBasename(proc.exe)
+      var matched = false
+      for (var n = 0; n < needles.length; n++) {
+        var needle = needles[n]
+        var needleBase = needle.charAt(0) === "/" ? _pathBasename(needle) : needle
+        if (proc.name === needleBase || (exeBase !== "" && exeBase === needleBase)) {
+          matched = true
+          break
+        }
+      }
+      if (!matched) continue
+      claimedProcs[proc.name] = true
+      for (var p = 0; p < proc.pids.length; p++) {
+        var pid = proc.pids[p]
+        if (!seenPid[pid]) {
+          seenPid[pid] = true
+          pids.push(pid)
+        }
+      }
+    }
+    pids.sort(function(x, y) { return x - y })
+    return pids
+  }
+
+  function findAttachedPids(needles) {
+    var pids = []
+    var seenPid = {}
+    for (var n = 0; n < needles.length; n++) {
+      var list = attachedMap[needles[n]] || []
+      for (var p = 0; p < list.length; p++) {
+        if (!seenPid[list[p]]) {
+          seenPid[list[p]] = true
+          pids.push(list[p])
+        }
+      }
+    }
+    pids.sort(function(x, y) { return x - y })
+    return pids
+  }
+
+  for (var i = 0; i < appRows.length; i++) {
+    var app = appRows[i]
+    if (!app || !app.execName) continue
+    var aliases = asProcessNames(app.aliases || [app.execName])
+    if (aliases.indexOf(app.execName) < 0) aliases.unshift(app.execName)
+    var needles = aliases.slice()
+    if (app.execPath && needles.indexOf(app.execPath) < 0) needles.push(app.execPath)
+
+    var matchedRule = ""
+    for (var n = 0; n < needles.length; n++) {
+      if (ruleSet[needles[n]]) {
+        matchedRule = needles[n]
+        claimedRules[matchedRule] = true
+        break
+      }
+    }
+
+    var runPids = findRunningPids(needles)
+    var attPids = findAttachedPids(needles)
+    var hasWrapper = !!wrapperSet[app.execName]
+    var key = matchedRule !== "" ? matchedRule : app.execName
+
+    items.push({
+      key: key,
+      toggleKey: app.execName,
+      label: app.name,
+      subtitle: app.execName,
+      icon: app.icon || "",
+      aliases: aliases,
+      execPath: app.execPath || "",
+      isDesktopApp: true,
+      isDirect: matchedRule !== "",
+      isRunning: runPids.length > 0,
+      runningPids: runPids,
+      attachedPids: attPids,
+      hasWrapper: hasWrapper,
+      sectionLetter: _sectionLetterFor(app.name)
+    })
+  }
+
+  for (var j = 0; j < rules.length; j++) {
+    var rule = rules[j]
+    if (claimedRules[rule]) continue
+    var rNeedles = [rule]
+    var rPids = findRunningPids(rNeedles)
+    var aPids = findAttachedPids(rNeedles)
+    var base = _pathBasename(rule)
+    items.push({
+      key: rule,
+      toggleKey: rule,
+      label: rule,
+      subtitle: rule.charAt(0) === "/" ? "Custom path" : "Custom process",
+      icon: "",
+      aliases: [rule, base],
+      execPath: rule.charAt(0) === "/" ? rule : "",
+      isDesktopApp: false,
+      isDirect: true,
+      isRunning: rPids.length > 0,
+      runningPids: rPids,
+      attachedPids: aPids,
+      hasWrapper: !!(wrapperSet[rule] || wrapperSet[base]),
+      sectionLetter: _sectionLetterFor(base)
+    })
+  }
+
+  for (var k = 0; k < procRows.length; k++) {
+    var proc = procRows[k]
+    if (claimedProcs[proc.name]) continue
+    items.push({
+      key: proc.name,
+      toggleKey: proc.name,
+      label: proc.name,
+      subtitle: proc.exe || "Running process",
+      icon: "",
+      aliases: [proc.name],
+      execPath: proc.exe || "",
+      isDesktopApp: false,
+      isDirect: !!ruleSet[proc.name],
+      isRunning: proc.pids.length > 0,
+      runningPids: proc.pids.slice(),
+      attachedPids: attachedMap[proc.name] ? attachedMap[proc.name].slice() : [],
+      hasWrapper: !!wrapperSet[proc.name],
+      sectionLetter: _sectionLetterFor(proc.name)
+    })
+  }
+
+  return items
+}
+
+function filterSplitCatalog(catalog, tab, query) {
+  var items = Array.isArray(catalog) ? catalog : []
+  var activeTab = String(tab || "apps").toLowerCase()
+  var q = String(query || "").trim().toLowerCase()
+  var filtered = []
+
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i]
+    if (!item) continue
+    if (activeTab === "direct") {
+      if (!item.isDirect) continue
+    } else if (activeTab === "running") {
+      if (!item.isRunning && (!item.attachedPids || item.attachedPids.length === 0)) continue
+    } else {
+      // "apps" tab shows installed desktop apps + saved direct rules (and running items while searching)
+      if (!item.isDesktopApp && !item.isDirect && q === "") continue
+    }
+
+    if (q !== "") {
+      var hay = (
+        String(item.label || "") + " " +
+        String(item.key || "") + " " +
+        String(item.subtitle || "") + " " +
+        (Array.isArray(item.aliases) ? item.aliases.join(" ") : "")
+      ).toLowerCase()
+      if (hay.indexOf(q) < 0) continue
+    }
+    filtered.push(item)
+  }
+
+  if (activeTab === "apps" && q === "") {
+    filtered.sort(function(a, b) {
+      if (a.isDirect !== b.isDirect) return a.isDirect ? -1 : 1
+      return String(a.label).toLowerCase().localeCompare(String(b.label).toLowerCase())
+    })
+  } else {
+    filtered.sort(function(a, b) {
+      return String(a.label).toLowerCase().localeCompare(String(b.label).toLowerCase())
+    })
+  }
+  return filtered
+}
+
+function canQuickAddSplitQuery(query, excludedNames) {
+  var raw = String(query || "").trim()
+  if (raw === "" || /\s/.test(raw)) return ""
+  var normalized = asProcessName(raw)
+  if (normalized === "") return ""
+  if (normalized === "nym-vpnd" || normalized === "nym-vpnc" || normalized === "nym-exclude") return ""
+  var existing = asProcessNames(excludedNames)
+  if (existing.indexOf(normalized) >= 0) return ""
+  return normalized
+}
+
+function splitSummaryText(enabled, excludedNames, attached) {
+  var rules = asProcessNames(excludedNames)
+  if (enabled === false) {
+    return rules.length > 0 ? ("Off · " + rules.length + " saved") : "Off"
+  }
+  if (rules.length === 0) return "All apps via NymVPN"
+  var attachedRows = asAttached(attached)
+  var totalPids = 0
+  for (var i = 0; i < attachedRows.length; i++) {
+    totalPids += attachedRows[i].pids.length
+  }
+  if (totalPids > 0) {
+    return rules.length + " Direct · " + totalPids + " bypassed"
+  }
+  return rules.length + " Direct"
+}
+
+function validateDnsInput(raw) {
+  var text = String(raw || "").trim()
+  if (text === "" || /\s/.test(text)) return ""
+  if (/^(udp|tcp|tls|https|quic|h3):\/\/\S+$/i.test(text)) return text
+  // IPv4 or IPv4:port
+  if (/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/.test(text)) {
+    var hostOnly = text.split(":")[0]
+    var octets = hostOnly.split(".")
+    for (var i = 0; i < 4; i++) {
+      var n = Number(octets[i])
+      if (!isFinite(n) || n < 0 || n > 255) return ""
+    }
+    return text
+  }
+  // IPv6 or [IPv6]:port
+  if (/^\[?[0-9a-fA-F:]+\]?(:\d{1,5})?$/.test(text) && text.indexOf(":") >= 0) {
+    return text
+  }
+  return ""
+}
+
+function validatePort(raw) {
+  var s = String(raw || "").trim()
+  if (!/^\d+$/.test(s)) return 0
+  var n = parseInt(s, 10)
+  if (!isFinite(n) || n < 1 || n > 65535) return 0
+  return n
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     defaultStatus: defaultStatus,
@@ -438,6 +965,8 @@ if (typeof module !== "undefined") {
     quotaWarning: quotaWarning,
     countryOptions: countryOptions,
     countryLabel: countryLabel,
+    gatewaySelectorValue: gatewaySelectorValue,
+    locationOptions: locationOptions,
     asCountryCodes: asCountryCodes,
     isMnemonicShape: isMnemonicShape,
     connectBlockReason: connectBlockReason,
@@ -449,6 +978,19 @@ if (typeof module !== "undefined") {
     parseRunningProcesses: parseRunningProcesses,
     processOptions: processOptions,
     attachedCount: attachedCount,
-    runningCount: runningCount
+    runningCount: runningCount,
+    deriveProfileState: deriveProfileState,
+    mixnetExpectedLatencyMs: mixnetExpectedLatencyMs,
+    mixnetPacketRateLabel: mixnetPacketRateLabel,
+    mixnetSummaryText: mixnetSummaryText,
+    formatConnectedRoute: formatConnectedRoute,
+    formatDateLabel: formatDateLabel,
+    parseDesktopApps: parseDesktopApps,
+    buildSplitCatalog: buildSplitCatalog,
+    filterSplitCatalog: filterSplitCatalog,
+    canQuickAddSplitQuery: canQuickAddSplitQuery,
+    splitSummaryText: splitSummaryText,
+    validateDnsInput: validateDnsInput,
+    validatePort: validatePort
   }
 }

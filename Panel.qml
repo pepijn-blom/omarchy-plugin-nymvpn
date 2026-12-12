@@ -14,13 +14,20 @@ Panel {
   manageIpc: false
 
   property string focusSection: "header"
+  property int profileIndex: 0
   property int modeIndex: 0
-  property int settingIndex: 0
-  property int splitIndex: 0
-  property int _activeEditorCount: 0
   property bool cursorActive: false
   property bool pendingLoginFocus: false
   property int phraseIndex: 0
+  readonly property var service: nym
+
+  // 3-level slide-over navigation stack ("home" -> level 1 -> level 2)
+  property var pageStack: ["home"]
+  property string level1Page: ""
+  property string level2Page: ""
+  readonly property string currentPage: pageStack.length > 0 ? pageStack[pageStack.length - 1] : "home"
+  readonly property int stackDepth: Math.max(0, pageStack.length - 1)
+
   readonly property var activePhrases: [
     "Mixing packets",
     "Covering traffic",
@@ -31,6 +38,7 @@ Panel {
   ]
   readonly property string heroPhraseText: activePhrases[phraseIndex % activePhrases.length]
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color accent: Commons.Color.accent
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
@@ -50,83 +58,99 @@ Panel {
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && nym.installed
   readonly property var recentEntryCodes: Model.asCountryCodes(settings.recentEntryCountries)
   readonly property var recentExitCodes: Model.asCountryCodes(settings.recentExitCountries)
-  readonly property var entryOptions: Model.countryOptions(nym.entryCountries, [nym.entryCountry].concat(recentEntryCodes))
-  readonly property var exitOptions: Model.countryOptions(nym.exitCountries, [nym.exitCountry].concat(recentExitCodes))
+  readonly property string entrySelectorValue: Model.gatewaySelectorValue(nym.entryCountry, nym.entryAuto, nym.entryExcludeUser, nym.entryRandom)
+  readonly property string exitSelectorValue: Model.gatewaySelectorValue(nym.exitCountry, nym.exitAuto, nym.exitExcludeUser, nym.exitRandom)
+  readonly property var entryOptions: Model.locationOptions(nym.entryCountries, [nym.entryCountry].concat(recentEntryCodes), {
+    kind: "entry",
+    selectedValue: entrySelectorValue,
+    connectedCountry: nym.connectedEntryCountry,
+    running: nym.running
+  })
+  readonly property var exitOptions: Model.locationOptions(nym.exitCountries, [nym.exitCountry].concat(recentExitCodes), {
+    kind: "exit",
+    selectedValue: exitSelectorValue,
+    connectedCountry: nym.connectedExitCountry,
+    running: nym.running
+  })
   readonly property string usageLine: {
     if (!nym.quotaKnown) return nym.accountSet ? "Fair-use data unavailable" : ""
     var text = Model.usageText(nym.usedGb, nym.limitGb, true)
     var reset = Model.resetLabel(nym.resetUtc)
     return reset !== "" ? text + " · " + reset : text
   }
-  readonly property bool pickerOpen: entryPicker.popupOpen || exitPicker.popupOpen || splitPicker.popupOpen
-  property bool settingsExpanded: false
-  readonly property bool settingsOpen: settingsExpanded
+  readonly property double quotaRatio: {
+    if (!nym.quotaKnown || nym.limitGb <= 0) return 0
+    return Math.max(0, Math.min(1, nym.usedGb / nym.limitGb))
+  }
+  readonly property bool pickerOpen: entryPicker.popupOpen || exitPicker.popupOpen
   readonly property var splitNames: nym.splitExclude
   readonly property bool splitVisible: nym.installed && nym.splitSupported
-  readonly property int splitRowCount: splitNames.length + 2
-  readonly property var runningProcessOptions: Model.processOptions(nym.runningProcesses, splitNames)
-  readonly property var settingRows: [
-    {
-      key: "adBlock",
-      label: "Block ads",
-      description: "Block ads and trackers",
-      help: "Filters DNS queries inside the tunnel to block advertisements, web tracking scripts, and known malicious phishing domains before they load in your browser or apps."
-    },
-    {
-      key: "ipv6",
-      label: "IPv6",
-      description: "Allow IPv6 connections",
-      help: "Routes IPv6 traffic through the tunnel. Keep disabled if your Wi-Fi or local network lacks global IPv6 routing, which can prevent gateways from connecting."
-    },
-    {
-      key: "lanAllow",
-      label: "Bypass LAN",
-      description: "Direct access to the local network",
-      help: "Allows direct communication with local network devices (printers, file servers, NAS, home automation) without routing local traffic into the VPN tunnel."
-    },
-    {
-      key: "gatewayIndependence",
-      label: "Gateway independence",
-      description: "Separate node family, ASN, and subnet",
-      help: "Enforces that your entry and exit gateways belong to completely different infrastructure providers, ASNs, and network subnets. This prevents any single hosting company or ISP from seeing both your source IP and your destination traffic."
-    },
-    {
-      key: "circumvention",
-      label: "Anti-censorship",
-      description: "Wrap the Fast-mode entry hop",
-      help: "Wraps WireGuard traffic to the entry gateway in obfuscated transport layers to bypass deep packet inspection (DPI), university/office firewalls, and government VPN blocks."
-    },
-    {
-      key: "residentialExit",
-      label: "Residential exit",
-      description: "Prefer residential exit nodes",
-      help: "Prefers exit nodes with IP addresses assigned to residential consumers rather than commercial datacenters. This helps avoid VPN detection and IP bans on streaming platforms, banks, and ticket sites."
-    },
-    {
-      key: "customDns",
-      label: "Custom DNS",
-      description: "Use your configured DNS servers",
-      help: "Directs all domain name resolution to your preferred DNS resolvers (such as Cloudflare 1.1.1.1 or Quad9 9.9.9.9) instead of Nym's default internal resolvers."
-    },
-    {
-      key: "geoExclusion",
-      label: "Geo-exclusion",
-      description: "Bypass tunnel for specific countries",
-      help: "Directs connections destined for designated countries (e.g. CN, RU) outside the VPN tunnel through a local transparent proxy, ensuring domestic services, local banking, or regional media remain functional."
-    },
-    {
-      key: "sentry",
-      label: "Crash reporting",
-      description: "Send crash logs to Nym",
-      help: "Sends crash logs and stack traces to Nym's development team to help detect and resolve issues. Disable for complete telemetric silence."
-    },
-    {
-      key: "networkStats",
-      label: "Anonymous metrics",
-      description: "Share anonymous network health stats",
-      help: "Shares anonymous packet and routing statistics to help maintain and balance the decentralized Nym network. No user identity or destination traffic is collected."
+
+  readonly property bool subEditorActive: {
+    if (stackDepth === 1 && level1Loader.item && level1Loader.item.editorActive === true) return true
+    if (stackDepth >= 2 && level2Loader.item && level2Loader.item.editorActive === true) return true
+    return false
+  }
+
+  readonly property int activePageDesiredHeight: {
+    if (stackDepth === 0) return column.implicitHeight
+    if (stackDepth === 1 && level1Loader.item && level1Loader.item.desiredHeight) {
+      return Math.max(column.implicitHeight, level1Loader.item.desiredHeight)
     }
-  ]
+    if (stackDepth >= 2 && level2Loader.item && level2Loader.item.desiredHeight) {
+      return Math.max(column.implicitHeight, level2Loader.item.desiredHeight)
+    }
+    return Math.max(column.implicitHeight, Style.space(600))
+  }
+
+  property real animatedContentHeight: activePageDesiredHeight
+  Behavior on animatedContentHeight {
+    NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+  }
+
+  function pushPage(name) {
+    if (!name || name === currentPage) return
+    if (stackDepth === 0) {
+      level1Page = name
+      pageStack = ["home", name]
+    } else if (stackDepth === 1) {
+      level2Page = name
+      pageStack = [pageStack[0], pageStack[1], name]
+    } else {
+      level2Page = name
+      pageStack = [pageStack[0], pageStack[1], name]
+    }
+    if (name === "split") {
+      nym.listDesktopApps()
+      nym.listRunning()
+    } else if (name === "account") {
+      nym.loadAccountDetails()
+    }
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  function popPage() {
+    if (pageStack.length <= 1) return
+    var leaving = currentPage
+    pageStack = pageStack.slice(0, pageStack.length - 1)
+    if (leaving === "account") nym.clearAccountDetails()
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  function resetStack() {
+    pageStack = ["home"]
+    nym.clearAccountDetails()
+  }
+
+  function settingsSummaryText() {
+    var parts = []
+    if (nym.adBlock) parts.push("Ad-block")
+    if (nym.customDns) parts.push("Custom DNS")
+    if (nym.bridgeMode !== "off" || nym.frontingMode === "always") parts.push("Anti-censorship")
+    if (nym.socks5Enabled) parts.push("Proxy")
+    if (parts.length === 0) return "Configure"
+    return parts.slice(0, 2).join(" · ")
+  }
 
   function persistableEntry(overrides) {
     var entry = { id: root.moduleName }
@@ -172,29 +196,27 @@ Panel {
   }
 
   function chooseEntry(code) {
+    var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto" || raw === "auto-foreign" || raw === "random") {
+      persistSetting("defaultEntryCountry", "")
+      nym.setEntryCountry(raw)
+      return
+    }
     persistRecent("entry", code)
     persistSetting("defaultEntryCountry", code)
     nym.setEntryCountry(code)
   }
 
   function chooseExit(code) {
+    var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto" || raw === "auto-foreign" || raw === "random") {
+      persistSetting("defaultExitCountry", "")
+      nym.setExitCountry(raw)
+      return
+    }
     persistRecent("exit", code)
     persistSetting("defaultExitCountry", code)
     nym.setExitCountry(code)
-  }
-
-  function settingChecked(key) {
-    if (key === "adBlock") return nym.adBlock
-    if (key === "ipv6") return nym.ipv6
-    if (key === "lanAllow") return nym.lanAllow
-    if (key === "gatewayIndependence") return nym.gatewayIndependence
-    if (key === "circumvention") return nym.circumvention
-    if (key === "residentialExit") return nym.residentialExit
-    if (key === "customDns") return nym.customDns
-    if (key === "geoExclusion") return nym.geoExclusion
-    if (key === "sentry") return nym.sentry
-    if (key === "networkStats") return nym.networkStats
-    return false
   }
 
   function toggleSetting(key) {
@@ -214,18 +236,10 @@ Panel {
       var nextIndep = !nym.gatewayIndependence
       nym.setGatewayIndependence(nextIndep)
       persistSetting("gatewayIndependence", nextIndep)
-    } else if (key === "circumvention") {
-      var nextCirc = !nym.circumvention
-      nym.setCircumvention(nextCirc)
-      persistSetting("circumvention", nextCirc)
     } else if (key === "residentialExit") {
       var nextRes = !nym.residentialExit
       nym.setResidentialExit(nextRes)
       persistSetting("residentialExit", nextRes)
-    } else if (key === "customDns") {
-      var nextDns = !nym.customDns
-      nym.setCustomDns(nextDns)
-      persistSetting("customDns", nextDns)
     } else if (key === "geoExclusion") {
       var nextGeo = !nym.geoExclusion
       nym.setGeoExclusion(nextGeo)
@@ -238,6 +252,10 @@ Panel {
       var nextStats = !nym.networkStats
       nym.setNetworkStats(nextStats)
       persistSetting("networkStats", nextStats)
+    } else if (key === "autoConnect") {
+      var nextAc = !nym.autoConnect
+      nym.setAutoConnect(nextAc)
+      persistSetting("autoConnect", nextAc)
     }
   }
 
@@ -269,14 +287,6 @@ Panel {
     return joined
   }
 
-  function applyDnsServers(servers) {
-    var raw = String(servers || "").trim()
-    var parts = raw.split(/[\s,]+/).filter(function(s) { return s.length > 0 })
-    var joined = parts.join(" ")
-    persistSetting("customDnsServers", joined)
-    nym.setCustomDnsServers(joined)
-  }
-
   function persistSplitExclude(names) {
     var next = Model.asProcessNames(names)
     if (settings) settings.splitExclude = next
@@ -289,7 +299,7 @@ Panel {
   function addSplitName(name) {
     var next = Model.asProcessNames(root.splitNames.concat([name]))
     persistSplitExclude(next)
-    nym.syncSplit(next)
+    if (nym.splitEnabled) nym.syncSplit(next)
     nym.listRunning()
   }
 
@@ -301,90 +311,56 @@ Panel {
       if (current[i] !== key) next.push(current[i])
     }
     persistSplitExclude(next)
-    nym.syncSplit(next)
+    if (nym.splitEnabled) nym.syncSplit(next)
   }
 
-  function submitSplitName() {
-    var name = splitNameField.text
-    splitNameField.text = ""
-    root.addSplitName(name)
-    keyCatcher.forceActiveFocus()
-  }
-
-  function persistSettingsOpen(open) {
-    if (!root.bar || !root.bar.shell || typeof root.bar.shell.updateEntryInline !== "function") return
-    root.bar.shell.updateEntryInline(root.moduleName, persistableEntry({ settingsOpen: open === true }))
-  }
-
-  function setSettingsOpen(open) {
-    settingsExpanded = open === true
-    persistSettingsOpen(settingsExpanded)
-    if (settingsExpanded) nym.listRunning()
-    if (!settingsExpanded && (focusSection === "setting" || focusSection === "split")) focusSection = "settings"
+  function setSplitEnabledState(enabled) {
+    var on = enabled !== false
+    persistSetting("splitEnabled", on)
+    nym.setSplitEnabled(on)
   }
 
   function ensureCursor() {
+    if (profileIndex < 0) profileIndex = 0
+    if (profileIndex > 3) profileIndex = 3
     if (modeIndex < 0) modeIndex = 0
     if (modeIndex > 1) modeIndex = 1
-    if (settingIndex < 0) settingIndex = 0
-    if (settingIndex > settingRows.length - 1) settingIndex = Math.max(0, settingRows.length - 1)
-    if (splitIndex < 0) splitIndex = 0
-    if (splitIndex > splitRowCount - 1) splitIndex = Math.max(0, splitRowCount - 1)
-    if (focusSection === "account" && nym.accountSet) focusSection = "mode"
-    if ((focusSection === "setting" || focusSection === "split") && !settingsOpen) focusSection = "settings"
-    if (focusSection === "split" && !splitVisible) focusSection = "settings"
-    if ((focusSection === "mode" || focusSection === "settings" || focusSection === "setting" || focusSection === "split" || focusSection === "account") && !nym.installed)
-      focusSection = "header"
+    if (focusSection === "account" && nym.accountSet) focusSection = "profile"
+    if (focusSection === "splitNav" && !splitVisible) focusSection = "mixnetNav"
+    if (focusSection !== "header" && !nym.installed) focusSection = "header"
   }
 
   function moveCursor(dx, dy) {
     cursorActive = true
+    if (currentPage === "split" && level1Loader.item) {
+      if (dy !== 0) level1Loader.item.moveRow(dy)
+      else if (dx !== 0) level1Loader.item.toggleCurrentRow(dx)
+      return
+    }
+    if (stackDepth > 0) return
+
     ensureCursor()
+    if (focusSection === "profile" && dx !== 0) {
+      profileIndex = Math.max(0, Math.min(3, profileIndex + dx))
+      return
+    }
     if (focusSection === "mode" && dx !== 0) {
       modeIndex = Math.max(0, Math.min(1, modeIndex + dx))
       return
     }
-    if (focusSection === "setting" && dx !== 0) {
-      toggleSetting(settingRows[settingIndex].key)
+    if ((focusSection === "splitNav" || focusSection === "mixnetNav" || focusSection === "settingsNav") && dx > 0) {
+      activateCursor()
       return
     }
     if (dy === 0) return
-    if (focusSection === "settings" && dy > 0 && settingsOpen) {
-      settingIndex = 0
-      focusSection = "setting"
-      return
-    }
-    if (focusSection === "setting") {
-      var nextSetting = settingIndex + dy
-      if (nextSetting >= 0 && nextSetting < settingRows.length) {
-        settingIndex = nextSetting
-        return
-      }
-      if (nextSetting < 0) {
-        focusSection = "settings"
-        return
-      }
-      if (nextSetting >= settingRows.length && root.splitVisible) {
-        splitIndex = 0
-        focusSection = "split"
-      }
-      return
-    }
-    if (focusSection === "split") {
-      var nextSplit = splitIndex + dy
-      if (nextSplit >= 0 && nextSplit < splitRowCount) {
-        splitIndex = nextSplit
-        return
-      }
-      if (nextSplit < 0) {
-        settingIndex = settingRows.length - 1
-        focusSection = "setting"
-      }
-      return
-    }
+
     var order = ["header"]
     if (nym.installed && !nym.accountSet) order.push("account")
-    if (nym.installed) order.push("mode", "entry", "exit", "settings")
+    if (nym.installed) {
+      order.push("profile", "mode", "entry", "exit")
+      if (splitVisible) order.push("splitNav")
+      order.push("mixnetNav", "settingsNav")
+    }
     var index = order.indexOf(focusSection)
     if (index < 0) index = 0
     index = Math.max(0, Math.min(order.length - 1, index + dy))
@@ -414,6 +390,7 @@ Panel {
         pendingLoginFocus = true
         open()
       } else {
+        resetStack()
         focusLogin()
       }
       return
@@ -442,22 +419,28 @@ Panel {
   }
 
   function activateCursor() {
+    if (currentPage === "split" && level1Loader.item) {
+      level1Loader.item.toggleCurrentRow()
+      return
+    }
+    if (stackDepth > 0) return
+
     ensureCursor()
     if (focusSection === "header") requestToggle()
-    else if (focusSection === "mode") {
-      var nextMode = modeIndex === 0
-      nym.setTwoHop(nextMode)
-      persistSetting("twoHop", nextMode)
-    }
-    else if (focusSection === "entry") entryPicker.open()
+    else if (focusSection === "profile") {
+      var presets = ["fastest", "safest", "most-private", "random"]
+      var chosen = presets[profileIndex] || "fastest"
+      nym.setProfile(chosen)
+      persistSetting("profile", chosen)
+    } else if (focusSection === "mode") {
+      var nextTwoHop = modeIndex === 0
+      nym.setTwoHop(nextTwoHop)
+      persistSetting("twoHop", nextTwoHop)
+    } else if (focusSection === "entry") entryPicker.open()
     else if (focusSection === "exit") exitPicker.open()
-    else if (focusSection === "settings") setSettingsOpen(!settingsOpen)
-    else if (focusSection === "setting") toggleSetting(settingRows[settingIndex].key)
-    else if (focusSection === "split") {
-      if (splitIndex < splitNames.length) removeSplitName(splitNames[splitIndex])
-      else if (splitIndex === splitNames.length) Qt.callLater(function() { splitNameField.forceActiveFocus() })
-      else splitPicker.open()
-    }
+    else if (focusSection === "splitNav") pushPage("split")
+    else if (focusSection === "mixnetNav") pushPage("mixnet")
+    else if (focusSection === "settingsNav") pushPage("settings")
     else if (focusSection === "account") focusLogin()
   }
 
@@ -471,11 +454,11 @@ Panel {
 
   onOpenedChanged: {
     if (opened) {
-      setSettingsOpen(false)
+      resetStack()
       if (!pendingLoginFocus) cursorActive = false
       nym.refresh(true)
       nym.listRunning()
-      if (root.splitNames.length > 0) nym.syncSplit()
+      if (nym.splitEnabled && root.splitNames.length > 0) nym.syncSplit()
       if (pendingLoginFocus) {
         pendingLoginFocus = false
         Qt.callLater(function() { root.focusLogin() })
@@ -483,6 +466,7 @@ Panel {
         Qt.callLater(function() { keyCatcher.forceActiveFocus() })
       }
     } else {
+      resetStack()
       pendingLoginFocus = false
       wipeMnemonic()
     }
@@ -547,6 +531,21 @@ Panel {
       root.persistSetting("circumvention", enabled)
       return "ok"
     }
+    function setBridgeMode(mode: string): string {
+      nym.setBridgeMode(mode)
+      root.persistSetting("bridgeMode", nym.bridgeMode)
+      return "ok"
+    }
+    function setTransportPreference(pref: string): string {
+      nym.setTransportPreference(pref)
+      root.persistSetting("transportPreference", nym.transportPreference)
+      return "ok"
+    }
+    function setFrontingMode(mode: string): string {
+      nym.setFrontingMode(mode)
+      root.persistSetting("frontingMode", nym.frontingMode)
+      return "ok"
+    }
     function setResidentialExit(enabled: bool): string {
       nym.setResidentialExit(enabled)
       root.persistSetting("residentialExit", enabled)
@@ -577,6 +576,38 @@ Panel {
       root.persistSetting("networkStats", enabled)
       return "ok"
     }
+    function setSplitEnabled(enabled: bool): string {
+      root.setSplitEnabledState(enabled)
+      return "ok"
+    }
+    function openSplitTunnel(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("split")
+      return "ok"
+    }
+    function openMixnetTuning(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("mixnet")
+      return "ok"
+    }
+    function openSettings(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("settings")
+      return "ok"
+    }
+    function openAccount(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("account")
+      return "ok"
+    }
+    function goBack(): string {
+      root.popPage()
+      return "ok"
+    }
     function runDiagnostics(): string {
       nym.runDiagnostics()
       return "ok"
@@ -600,8 +631,9 @@ Panel {
       if (!nym.daemon) return "NymVPN: Daemon unavailable"
       if (nym.active) {
         var mode = nym.twoHop ? "Fast (2-hop)" : "Mixnet"
-        var route = nym.entryCountry && nym.exitCountry ? (nym.entryCountry + " → " + nym.exitCountry) : (nym.exitCountry || "Connected")
-        return "NymVPN: Connected (" + mode + ", " + route + ")"
+        var eCode = nym.connectedEntryCountry || nym.entryCountry || (nym.entryRandom ? "Random" : "Auto")
+        var xCode = nym.connectedExitCountry || nym.exitCountry || (nym.exitRandom ? "Random" : "Auto")
+        return "NymVPN: Connected (" + mode + ", " + eCode + " → " + xCode + ")"
       }
       if (nym.connecting) return "NymVPN: Connecting…"
       return "NymVPN: Disconnected (Right-click to connect)"
@@ -635,908 +667,848 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(380))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(720))
+    contentWidth: panel.fittedContentWidth(Style.space(396))
+    contentHeight: panel.fittedContentHeight(root.animatedContentHeight, Style.space(720))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: root.pickerOpen || phraseField.activeFocus || splitNameField.activeFocus || root._activeEditorCount > 0
+      blocked: root.pickerOpen || phraseField.activeFocus || root.subEditorActive
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dx, dy)
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
-      onCloseRequested: root.close()
+      onCloseRequested: {
+        if (root.stackDepth > 0) root.popPage()
+        else root.close()
+      }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (t === "t" || t === "T") root.requestToggle()
-        else if (t === "r" || t === "R") nym.refresh()
-        else if (t === "x" || t === "X" || t === "d" || t === "D") nym.hardDisconnect()
+        if (t === "/" && root.currentPage === "split" && level1Loader.item) {
+          level1Loader.item.focusSearch()
+        } else if (t === "t" || t === "T") {
+          root.requestToggle()
+        } else if (t === "r" || t === "R") {
+          nym.refresh()
+        } else if (t === "x" || t === "X" || t === "d" || t === "D") {
+          nym.hardDisconnect()
+        }
+      }
+      Keys.onPressed: function(event) {
+        if (!keyCatcher.blocked && root.stackDepth > 0 && event.key === Qt.Key_Backspace) {
+          root.popPage()
+          event.accepted = true
+        }
       }
 
-      Flickable {
-        id: panelFlick
+      Item {
+        id: slideViewport
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: column.implicitHeight
         clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        Column {
-          id: column
-          width: panelFlick.width
-          spacing: Style.space(12)
+        // Layer 0: Home screen
+        Item {
+          id: homeLayer
+          width: slideViewport.width
+          height: slideViewport.height
+          x: root.stackDepth === 0 ? 0 : -width * 0.22
+          opacity: root.stackDepth === 0 ? 1.0 : 0.2
+          enabled: root.stackDepth === 0
+          visible: opacity > 0.01
 
-          Item {
-            id: header
-            width: parent.width
-            implicitHeight: hero.implicitHeight
-            readonly property bool ringVisible: root.headerHasCursor
-            function focusHero() { root.setHeaderCursor() }
+          Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+          Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-            PanelHero {
-              id: hero
-              width: parent.width
-              title: "NymVPN"
-              meta: root.heroMeta
-              detail: nym.quotaKnown ? Model.usageText(nym.usedGb, nym.limitGb, true) : ""
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              iconOpacity: nym.active ? 1.0 : 0.5
-              iconComponent: Component {
-                NymVpnIcon {
-                  iconSize: Style.font.display
-                  color: root.iconColor
-                  badgeColor: root.urgent
-                  crossed: !nym.active && !nym.connecting
-                  warning: nym.quotaWarn || nym.bandwidthExceeded || !nym.accountSet && nym.installed
-                  active: nym.active
-                  connecting: nym.connecting
-                  mixnet: !nym.twoHop
-                }
-              }
-              trailingControl: Component {
-                ToggleSwitch {
-                  id: powerSwitch
-                  visible: nym.installed
-                  checked: nym.active
-                  busy: nym.busy
-                  hasCursor: header.ringVisible
-                  foreground: hero.foreground
-                  onHovered: function(on) { if (on) header.focusHero() }
-                  onToggled: root.requestToggle()
+          Flickable {
+            id: panelFlick
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: column.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            interactive: contentHeight > height
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                  PanelToolTip {
-                    visible: powerSwitch.containsMouse
-                    text: root.toggleHint
-                    fontFamily: hero.fontFamily
+            Column {
+              id: column
+              width: panelFlick.width
+              spacing: Style.space(10)
+
+              Item {
+                id: header
+                width: parent.width
+                implicitHeight: hero.implicitHeight
+                readonly property bool ringVisible: root.headerHasCursor
+                function focusHero() { root.setHeaderCursor() }
+
+                PanelHero {
+                  id: hero
+                  width: parent.width
+                  title: "NymVPN"
+                  meta: root.heroMeta
+                  detail: nym.installed ? (nym.twoHop ? "Fast · 2-hop WireGuard" : "Mixnet · 5-hop") : ""
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  iconOpacity: nym.active ? 1.0 : 0.5
+                  iconComponent: Component {
+                    NymVpnIcon {
+                      iconSize: Style.font.display
+                      color: root.iconColor
+                      badgeColor: root.urgent
+                      crossed: !nym.active && !nym.connecting
+                      warning: nym.quotaWarn || nym.bandwidthExceeded || !nym.accountSet && nym.installed
+                      active: nym.active
+                      connecting: nym.connecting
+                      mixnet: !nym.twoHop
+                    }
+                  }
+                  trailingControl: Component {
+                    Row {
+                      spacing: Style.space(6)
+
+                      PanelActionButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: nym.installed
+                        iconText: "󰑐"
+                        tooltipText: "Refresh status (r)"
+                        foreground: nym.refreshing ? root.accent : root.dim
+                        hoverColor: root.foreground
+                        fontFamily: hero.fontFamily
+                        enabled: !nym.refreshing
+                        opacity: nym.refreshing ? 0.55 : 1.0
+                        onClicked: nym.refresh(true)
+                      }
+
+                      ToggleSwitch {
+                        id: powerSwitch
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: nym.installed
+                        checked: nym.active
+                        busy: nym.busy
+                        hasCursor: header.ringVisible
+                        foreground: hero.foreground
+                        onHovered: function(on) { if (on) header.focusHero() }
+                        onToggled: root.requestToggle()
+
+                        PanelToolTip {
+                          visible: powerSwitch.containsMouse
+                          text: root.toggleHint
+                          fontFamily: hero.fontFamily
+                        }
+                      }
+                    }
                   }
                 }
               }
-            }
-          }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: nym.actionStatus !== "" || nym.lastError !== ""
-            width: parent.width
-            text: nym.actionStatus !== "" ? nym.actionStatus : nym.lastError
-            color: (nym.lastError !== "" && nym.actionStatus === "") || nym.actionStatus === nym.blockMessage ? root.urgent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          Row {
-            visible: nym.installed && (nym.connecting || nym.tunnelState === "Error" || (nym.lastError !== "" && nym.lastError !== nym.blockMessage))
-            width: parent.width
-            spacing: Style.space(8)
-
-            Button {
-              text: "Force Disconnect"
-              iconText: "󰅖"
-              foreground: root.urgent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              bordered: true
-              onClicked: nym.hardDisconnect()
-            }
-
-            Button {
-              text: "Refresh"
-              iconText: "󰑐"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              bordered: true
-              onClicked: nym.refresh(true)
-            }
-
-            Button {
-              text: nym.diagnosing ? "Testing…" : "Diagnostics"
-              iconText: "󰞏"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              bordered: true
-              enabled: !nym.diagnosing
-              onClicked: nym.runDiagnostics()
-            }
-          }
-
-          CursorSurface {
-            visible: !nym.installed
-            width: parent.width
-            implicitHeight: missingText.implicitHeight + Style.spacing.rowPaddingX
-            foreground: root.foreground
-
-            Text {
-              id: missingText
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.margins: Style.space(12)
-              text: "nym-vpnc is not installed or not on PATH. Install NymVPN, then keep nym-vpnd running."
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              wrapMode: Text.WordWrap
-            }
-          }
-
-          Column {
-            visible: nym.installed && !nym.accountSet
-            width: parent.width
-            spacing: Style.space(8)
-
-            CursorSurface {
-              width: parent.width
-              implicitHeight: accountTitle.implicitHeight + Style.spacing.rowPaddingX
-              hasCursor: root.cursorActive && root.focusSection === "account" && !phraseField.activeFocus
-              foreground: root.foreground
-
-              MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onEntered: {
-                  root.cursorActive = true
-                  root.focusSection = "account"
-                }
-                onClicked: root.focusLogin()
-              }
-
-              RowLayout {
-                id: accountTitle
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                spacing: Style.space(8)
-
-                Text {
-                  text: "󰌆"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.heading
-                  Layout.alignment: Qt.AlignVCenter
-                }
-
-                ColumnLayout {
-                  Layout.fillWidth: true
-                  spacing: Style.space(1)
-
-                  Text {
-                    Layout.fillWidth: true
-                    text: "No NymVPN account on this device"
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    elide: Text.ElideRight
-                  }
-
-                  Text {
-                    Layout.fillWidth: true
-                    text: "Paste your recovery phrase to sign in"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
-                }
-              }
-            }
-
-            TextField {
-              id: phraseField
-              width: parent.width
-              password: true
-              passwordMaskDelay: 0
-              placeholderText: "Recovery phrase"
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              foreground: root.foreground
-              hasCursor: root.cursorActive && root.focusSection === "account"
-              enabled: !nym.loggingIn
-              inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-              onHoveredChanged: if (hovered) {
-                root.cursorActive = true
-                root.focusSection = "account"
-              }
-              onAccepted: root.submitMnemonic()
-              Keys.onEscapePressed: {
-                root.wipeMnemonic()
-                keyCatcher.forceActiveFocus()
-              }
-              onVisibleChanged: if (!visible) root.wipeMnemonic()
-            }
-
-            Row {
-              width: parent.width
-              spacing: Style.space(8)
-
-              Button {
-                text: "Sign in"
-                iconText: "󰌆"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                bordered: true
-                enabled: !nym.loggingIn && Model.isMnemonicShape(phraseField.text)
-                onClicked: root.submitMnemonic()
-              }
-
-              Button {
-                text: "Create account"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                bordered: true
-                enabled: !nym.loggingIn
-                onClicked: nym.openAccount()
-              }
-            }
-          }
-
-          PanelSeparator {
-            visible: nym.installed && !nym.accountSet
-            foreground: root.foreground
-          }
-
-          Column {
-            visible: nym.installed
-            width: parent.width
-            spacing: Style.spacing.labelGap
-
-            InfoPair {
-              label: "Data"
-              value: root.usageLine !== "" ? root.usageLine : (nym.accountSet ? "Checking…" : "Sign in to see fair-use data")
-              urgent: nym.quotaWarn || nym.bandwidthExceeded
-            }
-            InfoPair {
-              label: "Status"
-              value: nym.statusText
-            }
-
-            Button {
-              visible: nym.accountSet
-              text: "Log out"
-              iconText: "󰍃"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              bordered: true
-              enabled: !nym.busy && !nym.loggingIn
-              onClicked: nym.forgetAccount()
-            }
-          }
-
-          MixWave {
-            visible: nym.installed
-            width: parent.width
-            foreground: root.foreground
-            active: nym.active
-            connecting: nym.connecting
-            mixnet: !nym.twoHop
-            playing: root.opened
-          }
-
-          Column {
-            visible: nym.installed
-            width: parent.width
-            spacing: Style.space(10)
-
-            PanelSectionHeader {
-              text: "PROFILE"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            ButtonGroup {
-              id: profileGroup
-              width: parent.width
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              focusable: false
-              value: nym.profile
-              options: [
-                { value: "fastest", label: "Fastest", tooltip: "Closest servers, best for streaming & speed" },
-                { value: "safest", label: "Safest", tooltip: "2-hop cross-jurisdiction routing with anti-censorship" },
-                { value: "most-private", label: "Private", tooltip: "5-hop mixnet routing with timing obfuscation" },
-                { value: "random", label: "Random", tooltip: "Randomized server selection" }
-              ]
-              onChanged: function(value) {
-                nym.setProfile(value)
-                root.persistSetting("profile", value)
-              }
-            }
-          }
-
-          PanelSeparator {
-            visible: nym.installed
-            foreground: root.foreground
-          }
-
-          Column {
-            visible: nym.installed
-            width: parent.width
-            spacing: Style.space(10)
-
-            PanelSectionHeader {
-              text: "MODE"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            ButtonGroup {
-              id: modeGroup
-              width: parent.width
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              focusable: false
-              cursorIndex: root.cursorActive && root.focusSection === "mode" ? root.modeIndex : -1
-              value: nym.twoHop ? "wg" : "mixnet"
-              options: [
-                { value: "wg", label: "Fast", tooltip: "2-hop WireGuard" },
-                { value: "mixnet", label: "Mixnet", tooltip: "5-hop mixnet" }
-              ]
-              onHovered: function(index, isHovered) {
-                if (isHovered) {
-                  root.cursorActive = true
-                  root.focusSection = "mode"
-                  root.modeIndex = index
-                }
-              }
-              onChanged: function(value) {
-                root.modeIndex = value === "wg" ? 0 : 1
-                nym.setTwoHop(value === "wg")
-                root.persistSetting("twoHop", value === "wg")
-              }
-            }
-          }
-
-          PanelSeparator {
-            visible: nym.installed
-            foreground: root.foreground
-          }
-
-          Column {
-            visible: nym.installed
-            width: parent.width
-            spacing: Style.space(10)
-
-            PanelSectionHeader {
-              text: "LOCATIONS"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            SearchableDropdown {
-              id: entryPicker
-              width: parent.width
-              label: "Entry"
-              placeholderText: "Search entry countries"
-              emptyText: "No entry countries"
-              fontFamily: root.fontFamily
-              foreground: root.foreground
-              hasCursor: root.cursorActive && root.focusSection === "entry"
-              options: root.entryOptions
-              value: nym.entryCountry
-              onHovered: function(on) {
-                if (on) {
-                  root.cursorActive = true
-                  root.focusSection = "entry"
-                }
-              }
-              onChanged: function(value) { root.chooseEntry(value) }
-            }
-
-            SearchableDropdown {
-              id: exitPicker
-              width: parent.width
-              label: "Exit"
-              placeholderText: "Search exit countries"
-              emptyText: "No exit countries"
-              fontFamily: root.fontFamily
-              foreground: root.foreground
-              hasCursor: root.cursorActive && root.focusSection === "exit"
-              options: root.exitOptions
-              value: nym.exitCountry
-              onHovered: function(on) {
-                if (on) {
-                  root.cursorActive = true
-                  root.focusSection = "exit"
-                }
-              }
-              onChanged: function(value) { root.chooseExit(value) }
-            }
-
-          }
-
-          PanelSeparator {
-            visible: nym.installed
-            foreground: root.foreground
-          }
-
-          Column {
-            visible: nym.installed
-            width: parent.width
-            spacing: Style.space(8)
-
-            CursorSurface {
-              id: settingsHeader
-              width: parent.width
-              implicitHeight: Style.space(32)
-              hasCursor: root.cursorActive && root.focusSection === "settings"
-              foreground: root.foreground
-
-              MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onEntered: {
-                  root.cursorActive = true
-                  root.focusSection = "settings"
-                }
-                onClicked: root.setSettingsOpen(!root.settingsOpen)
+              Text {
+                textFormat: Text.PlainText
+                visible: nym.actionStatus !== "" || nym.lastError !== ""
+                width: parent.width
+                text: nym.actionStatus !== "" ? nym.actionStatus : nym.lastError
+                color: (nym.lastError !== "" && nym.actionStatus === "") || nym.actionStatus === nym.blockMessage ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.WordWrap
               }
 
               Row {
-                id: settingsHeaderRow
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(4)
-                anchors.rightMargin: Style.space(4)
+                visible: nym.installed && (nym.connecting || nym.tunnelState === "Error" || (nym.lastError !== "" && nym.lastError !== nym.blockMessage))
+                width: parent.width
                 spacing: Style.space(8)
 
+                Button {
+                  text: "Force Disconnect"
+                  iconText: "󰅖"
+                  foreground: root.urgent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  bordered: true
+                  onClicked: nym.hardDisconnect()
+                }
+
+                Button {
+                  text: nym.diagnosing ? "Testing…" : "Diagnostics"
+                  iconText: "󰞏"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  bordered: true
+                  enabled: !nym.diagnosing
+                  onClicked: nym.runDiagnostics()
+                }
+              }
+
+              CursorSurface {
+                visible: !nym.installed
+                width: parent.width
+                implicitHeight: missingText.implicitHeight + Style.spacing.rowPaddingX
+                foreground: root.foreground
+
                 Text {
-                  text: root.settingsOpen ? "󰅀" : "󰅂"
-                  color: root.foreground
+                  id: missingText
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.margins: Style.space(12)
+                  textFormat: Text.PlainText
+                  text: "nym-vpnc is not installed or not on PATH. Install NymVPN, then keep nym-vpnd running."
+                  color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                  text: "SETTINGS"
-                  color: Qt.darker(root.foreground, 1.4)
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                  anchors.verticalCenter: parent.verticalCenter
+                  wrapMode: Text.WordWrap
                 }
               }
-            }
 
-            Item {
-              id: settingsClip
-              width: parent.width
-              clip: true
-              visible: height > 0
-              height: root.settingsOpen ? settingsList.implicitHeight : 0
-              opacity: root.settingsOpen ? 1 : 0
-
-              Behavior on height {
-                NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
-              }
-              Behavior on opacity {
-                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-              }
-
+              // Sign-in prompt when logged out
               Column {
-                id: settingsList
+                visible: nym.installed && !nym.accountSet
                 width: parent.width
-                spacing: Style.space(6)
+                spacing: Style.space(8)
 
-                Repeater {
-                  model: root.settingRows.length
+                CursorSurface {
+                  width: parent.width
+                  implicitHeight: accountTitle.implicitHeight + Style.spacing.rowPaddingX
+                  hasCursor: root.cursorActive && root.focusSection === "account" && !phraseField.activeFocus
+                  foreground: root.foreground
 
-                  Column {
-                    width: settingsList.width
-                    spacing: Style.space(4)
+                  MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: {
+                      root.cursorActive = true
+                      root.focusSection = "account"
+                    }
+                    onClicked: root.focusLogin()
+                  }
 
-                    SettingToggle {
-                      width: parent.width
-                      label: root.settingRows[index].label
-                      description: {
-                        var rowKey = root.settingRows[index].key
-                        if (rowKey === "geoExclusion" && nym.geoExclusion && nym.geoExclusionCountries) {
-                          return "Excluded: " + nym.geoExclusionCountries
-                        }
-                        if (rowKey === "customDns" && nym.customDns && root.settings && root.settings.customDnsServers) {
-                          return "Servers: " + root.settings.customDnsServers
-                        }
-                        return root.settingRows[index].description
-                      }
-                      help: root.settingRows[index].help || ""
-                      checked: root.settingChecked(root.settingRows[index].key)
-                      hasCursor: root.cursorActive && root.focusSection === "setting" && root.settingIndex === index
-                      foreground: root.foreground
-                      fontFamily: root.fontFamily
-                      onHovered: function(on) {
-                        if (!on) return
-                        root.cursorActive = true
-                        root.focusSection = "setting"
-                        root.settingIndex = index
-                      }
-                      onClicked: root.toggleSetting(root.settingRows[index].key)
+                  RowLayout {
+                    id: accountTitle
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: Style.space(8)
+
+                    Text {
+                      text: "󰌆"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.heading
+                      Layout.alignment: Qt.AlignVCenter
                     }
 
-                    Rectangle {
-                      visible: root.settingRows[index].key === "customDns" && root.settingChecked("customDns")
-                      width: parent.width
-                      implicitHeight: visible ? (dnsCol.implicitHeight + Style.space(16)) : 0
-                      radius: Style.cornerRadius
-                      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-                      border.width: 1
-                      border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      spacing: Style.space(1)
 
-                      Column {
-                        id: dnsCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: Style.space(8)
-                        spacing: Style.space(6)
-
-                        Text {
-                          text: "DNS RESOLVERS"
-                          color: Qt.darker(root.foreground, 1.4)
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.caption
-                          font.bold: true
-                        }
-
-                        TextField {
-                          id: customDnsField
-                          width: parent.width
-                          placeholderText: "e.g. 1.1.1.1 1.0.0.1"
-                          text: (root.settings && root.settings.customDnsServers) ? root.settings.customDnsServers : "1.1.1.1 1.0.0.1"
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          foreground: root.foreground
-                          onActiveFocusChanged: {
-                            if (activeFocus) root._activeEditorCount += 1
-                            else root._activeEditorCount = Math.max(0, root._activeEditorCount - 1)
-                          }
-                          onAccepted: {
-                            root.applyDnsServers(text)
-                            keyCatcher.forceActiveFocus()
-                          }
-                        }
-
-                        Connections {
-                          target: nym
-                          function onCustomDnsChanged() {
-                            if (!customDnsField.activeFocus && root.settings && root.settings.customDnsServers) {
-                              customDnsField.text = root.settings.customDnsServers
-                            }
-                          }
-                        }
-
-                        Row {
-                          spacing: Style.space(6)
-
-                          Button {
-                            text: "Cloudflare"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              customDnsField.text = "1.1.1.1 1.0.0.1"
-                              root.applyDnsServers("1.1.1.1 1.0.0.1")
-                            }
-                          }
-
-                          Button {
-                            text: "Quad9"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              customDnsField.text = "9.9.9.9 149.112.112.112"
-                              root.applyDnsServers("9.9.9.9 149.112.112.112")
-                            }
-                          }
-
-                          Button {
-                            text: "Apply"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              root.applyDnsServers(customDnsField.text)
-                              keyCatcher.forceActiveFocus()
-                            }
-                          }
-                        }
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: "No NymVPN account on this device"
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                        elide: Text.ElideRight
                       }
-                    }
 
-                    Rectangle {
-                      visible: root.settingRows[index].key === "geoExclusion" && root.settingChecked("geoExclusion")
-                      width: parent.width
-                      implicitHeight: visible ? (geoCol.implicitHeight + Style.space(16)) : 0
-                      radius: Style.cornerRadius
-                      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-                      border.width: 1
-                      border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-
-                      Column {
-                        id: geoCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: Style.space(8)
-                        spacing: Style.space(6)
-
-                        Text {
-                          text: "EXCLUDED COUNTRY CODES"
-                          color: Qt.darker(root.foreground, 1.4)
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.caption
-                          font.bold: true
-                        }
-
-                        Text {
-                          width: parent.width
-                          text: "Direct connections outside tunnel. Daemon v2026.12.2 only supports CN and RU — other codes are rejected."
-                          color: root.dim
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.caption
-                          wrapMode: Text.WordWrap
-                        }
-
-                        TextField {
-                          id: geoCountriesField
-                          width: parent.width
-                          placeholderText: "e.g. CN RU"
-                          text: nym.geoExclusionCountries || ""
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          foreground: root.foreground
-                          onActiveFocusChanged: {
-                            if (activeFocus) root._activeEditorCount += 1
-                            else root._activeEditorCount = Math.max(0, root._activeEditorCount - 1)
-                          }
-                          onAccepted: {
-                            root.applyGeoCountries(text)
-                            keyCatcher.forceActiveFocus()
-                          }
-                        }
-
-                        Connections {
-                          target: nym
-                          function onGeoExclusionCountriesChanged() {
-                            if (!geoCountriesField.activeFocus) geoCountriesField.text = nym.geoExclusionCountries
-                          }
-                        }
-
-                        Row {
-                          spacing: Style.space(6)
-
-                          Button {
-                            text: "+ CN"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              var next = root.appendGeoCountry("CN", geoCountriesField.text)
-                              geoCountriesField.text = next
-                            }
-                          }
-
-                          Button {
-                            text: "+ RU"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              var next = root.appendGeoCountry("RU", geoCountriesField.text)
-                              geoCountriesField.text = next
-                            }
-                          }
-
-                          Button {
-                            text: "Clear"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.dim
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              geoCountriesField.text = ""
-                              root.applyGeoCountries("")
-                            }
-                          }
-
-                          Button {
-                            text: "Apply"
-                            fontSize: Style.font.caption
-                            bordered: true
-                            foreground: root.foreground
-                            fontFamily: root.fontFamily
-                            onClicked: {
-                              root.applyGeoCountries(geoCountriesField.text)
-                              keyCatcher.forceActiveFocus()
-                            }
-                          }
-                        }
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: "Paste your recovery phrase to sign in"
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
                       }
                     }
                   }
                 }
 
+                TextField {
+                  id: phraseField
+                  width: parent.width
+                  password: true
+                  passwordMaskDelay: 0
+                  placeholderText: "Recovery phrase"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  foreground: root.foreground
+                  hasCursor: root.cursorActive && root.focusSection === "account"
+                  enabled: !nym.loggingIn
+                  inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                  onHoveredChanged: if (hovered) {
+                    root.cursorActive = true
+                    root.focusSection = "account"
+                  }
+                  onAccepted: root.submitMnemonic()
+                  Keys.onEscapePressed: {
+                    root.wipeMnemonic()
+                    keyCatcher.forceActiveFocus()
+                  }
+                  onVisibleChanged: if (!visible) root.wipeMnemonic()
+                }
+
+                Row {
+                  width: parent.width
+                  spacing: Style.space(8)
+
+                  Button {
+                    text: "Sign in"
+                    iconText: "󰌆"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    bordered: true
+                    enabled: !nym.loggingIn && Model.isMnemonicShape(phraseField.text)
+                    onClicked: root.submitMnemonic()
+                  }
+
+                  Button {
+                    text: "Create account"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    bordered: true
+                    enabled: !nym.loggingIn
+                    onClicked: nym.openAccount()
+                  }
+                }
+              }
+
+              MixWave {
+                visible: nym.installed
+                width: parent.width
+                foreground: root.foreground
+                active: nym.active
+                connecting: nym.connecting
+                mixnet: !nym.twoHop
+                playing: root.opened && root.stackDepth === 0
+              }
+
+              // Status & Allowance card (no right-edge clipping; allowance clicks through to Your Account)
+              BorderSurface {
+                visible: nym.installed
+                width: parent.width
+                implicitHeight: summaryCardCol.implicitHeight + Style.space(20)
+                radius: Style.cornerRadius
+                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+                borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
                 Column {
-                  visible: root.splitVisible
+                  id: summaryCardCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: Style.space(10)
+                  spacing: Style.space(8)
+
+                  // Route row with full daemon endpoint tooltip
+                  Item {
+                    width: parent.width
+                    implicitHeight: routeRow.implicitHeight
+
+                    RowLayout {
+                      id: routeRow
+                      width: parent.width
+                      spacing: Style.space(8)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: "Route"
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
+                        text: Model.formatConnectedRoute({
+                          running: nym.running,
+                          connecting: nym.connecting,
+                          twoHop: nym.twoHop,
+                          entryCountry: nym.entryCountry,
+                          exitCountry: nym.exitCountry,
+                          connectedEntryCountry: nym.connectedEntryCountry,
+                          connectedExitCountry: nym.connectedExitCountry,
+                          entryRandom: nym.entryRandom,
+                          exitRandom: nym.exitRandom,
+                          statusText: nym.statusText
+                        })
+                        color: nym.running ? root.accent : root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: nym.running
+                        elide: Text.ElideRight
+                      }
+                    }
+
+                    MouseArea {
+                      id: routeHover
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      acceptedButtons: Qt.NoButton
+                    }
+
+                    PanelToolTip {
+                      visible: routeHover.containsMouse && nym.statusText !== ""
+                      text: nym.statusText
+                      fontFamily: root.fontFamily
+                    }
+                  }
+
+                  Rectangle {
+                    visible: nym.accountSet
+                    width: parent.width
+                    height: 1
+                    color: root.foreground
+                    opacity: 0.1
+                  }
+
+                  // Allowance strip (links to Your account)
+                  Item {
+                    visible: nym.accountSet
+                    width: parent.width
+                    implicitHeight: allowanceCol.implicitHeight
+
+                    MouseArea {
+                      id: allowanceMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.pushPage("account")
+                    }
+
+                    Column {
+                      id: allowanceCol
+                      width: parent.width
+                      spacing: Style.space(5)
+
+                      RowLayout {
+                        width: parent.width
+                        spacing: Style.space(6)
+
+                        Text {
+                          textFormat: Text.PlainText
+                          text: "Data"
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          horizontalAlignment: Text.AlignRight
+                          textFormat: Text.PlainText
+                          text: root.usageLine !== "" ? root.usageLine : "Checking…"
+                          color: (nym.quotaWarn || nym.bandwidthExceeded) ? root.urgent : root.foreground
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          textFormat: Text.PlainText
+                          text: "󰅂"
+                          color: allowanceMouse.containsMouse ? root.accent : root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                        }
+                      }
+
+                      Rectangle {
+                        width: parent.width
+                        height: Style.space(3)
+                        radius: height / 2
+                        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+
+                        Rectangle {
+                          width: root.quotaRatio > 0 ? Math.max(Style.space(4), parent.width * root.quotaRatio) : 0
+                          height: parent.height
+                          radius: height / 2
+                          color: (nym.quotaWarn || nym.bandwidthExceeded) ? root.urgent : root.accent
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              // Profile + Folded Inline Mode Toggle
+              Column {
+                visible: nym.installed
+                width: parent.width
+                spacing: Style.space(8)
+
+                RowLayout {
                   width: parent.width
                   spacing: Style.space(6)
 
-                  Text {
-                    text: "BYPASS VPN"
-                    color: Qt.darker(root.foreground, 1.4)
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    font.bold: true
+                  PanelSectionHeader {
+                    text: "PROFILE"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
                   }
 
-                  Text {
-                    width: parent.width
-                    text: "Restart an app (or reconnect) if it was already using the tunnel."
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
+                  Rectangle {
+                    id: customPill
+                    visible: nym.profile === "custom"
+                    implicitWidth: customText.implicitWidth + Style.space(10)
+                    implicitHeight: Style.space(18)
+                    radius: Style.cornerRadius > 0 ? Math.min(height / 2, Style.space(9)) : 0
+                    color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
+                    border.width: 1
+                    border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.6)
+
+                    Text {
+                      id: customText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: "Custom"
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+
+                    MouseArea {
+                      id: customTipMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      acceptedButtons: Qt.NoButton
+                    }
+
+                    PanelToolTip {
+                      visible: customTipMouse.containsMouse
+                      text: "Settings diverge from presets. Pick a preset below to reset."
+                      fontFamily: root.fontFamily
+                    }
                   }
 
-                  Repeater {
-                    model: root.splitNames.length
+                  Item { Layout.fillWidth: true }
 
-                    CursorSurface {
-                      width: settingsList.width
-                      implicitHeight: Style.space(32)
-                      hasCursor: root.cursorActive && root.focusSection === "split" && root.splitIndex === index
-                      foreground: root.foreground
+                  // Compact inline Mode toggle: [ Fast | Mixnet ]
+                  Rectangle {
+                    id: inlineModePill
+                    implicitWidth: modeRow.implicitWidth + Style.space(4)
+                    implicitHeight: Style.space(24)
+                    radius: Style.cornerRadius > 0 ? Math.min(height / 2, Style.space(12)) : 0
+                    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.07)
+                    border.width: 1
+                    border.color: (root.cursorActive && root.focusSection === "mode")
+                      ? root.accent
+                      : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
 
-                      MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: {
-                          root.cursorActive = true
-                          root.focusSection = "split"
-                          root.splitIndex = index
-                        }
-                      }
+                    Row {
+                      id: modeRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(2)
 
-                      Row {
-                        anchors.fill: parent
-                        anchors.leftMargin: Style.space(4)
-                        anchors.rightMargin: Style.space(4)
-                        spacing: Style.space(8)
-
-                        Text {
-                          textFormat: Text.PlainText
-                          text: root.splitNames[index]
-                          color: root.foreground
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          anchors.verticalCenter: parent.verticalCenter
-                        }
+                      Rectangle {
+                        readonly property bool selected: nym.twoHop
+                        readonly property bool cursorHit: root.cursorActive && root.focusSection === "mode" && root.modeIndex === 0
+                        width: fastLbl.implicitWidth + Style.space(12)
+                        height: Style.space(20)
+                        radius: inlineModePill.radius > 0 ? Math.max(2, inlineModePill.radius - 2) : 0
+                        color: selected
+                          ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
+                          : (cursorHit ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12) : "transparent")
+                        border.width: (selected || cursorHit) ? 1 : 0
+                        border.color: cursorHit ? root.foreground : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.65)
 
                         Text {
+                          id: fastLbl
+                          anchors.centerIn: parent
                           textFormat: Text.PlainText
-                          text: {
-                            var attached = Model.attachedCount(root.splitNames[index], nym.splitAttached)
-                            if (attached > 0) {
-                              var base = attached === 1 ? "1 process" : (attached + " processes")
-                              return nym.running ? (base + " (bypassed)") : base
-                            }
-                            if (nym.splitSyncing) return "syncing…"
-                            var running = Model.runningCount(root.splitNames[index], nym.runningProcesses)
-                            if (running > 0) return running === 1 ? "1 process (attaching…)" : (running + " processes (attaching…)")
-                            return "not running"
-                          }
-                          color: {
-                            var attached = Model.attachedCount(root.splitNames[index], nym.splitAttached)
-                            if (attached > 0) return root.foreground
-                            if (nym.splitSyncing || Model.runningCount(root.splitNames[index], nym.runningProcesses) > 0) return root.foreground
-                            return root.dim
-                          }
+                          text: "󱐋 Fast"
+                          color: parent.selected ? root.foreground : root.dim
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
-                          anchors.verticalCenter: parent.verticalCenter
+                          font.bold: parent.selected
                         }
 
-                        Item {
-                          width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[1].implicitWidth - parent.children[3].implicitWidth - parent.spacing * 3)
-                          height: 1
+                        MouseArea {
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onEntered: {
+                            root.cursorActive = true
+                            root.focusSection = "mode"
+                            root.modeIndex = 0
+                          }
+                          onClicked: {
+                            root.modeIndex = 0
+                            nym.setTwoHop(true)
+                            root.persistSetting("twoHop", true)
+                          }
+                        }
+                      }
+
+                      Rectangle {
+                        readonly property bool selected: !nym.twoHop
+                        readonly property bool cursorHit: root.cursorActive && root.focusSection === "mode" && root.modeIndex === 1
+                        width: mixLbl.implicitWidth + Style.space(12)
+                        height: Style.space(20)
+                        radius: inlineModePill.radius > 0 ? Math.max(2, inlineModePill.radius - 2) : 0
+                        color: selected
+                          ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22)
+                          : (cursorHit ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12) : "transparent")
+                        border.width: (selected || cursorHit) ? 1 : 0
+                        border.color: cursorHit ? root.foreground : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.65)
+
+                        Text {
+                          id: mixLbl
+                          anchors.centerIn: parent
+                          textFormat: Text.PlainText
+                          text: "󰺵 Mixnet"
+                          color: parent.selected ? root.foreground : root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: parent.selected
                         }
 
-                        Button {
-                          text: "Remove"
-                          foreground: root.foreground
-                          fontFamily: root.fontFamily
-                          fontSize: Style.font.caption
-                          bordered: true
-                          anchors.verticalCenter: parent.verticalCenter
-                          onClicked: root.removeSplitName(root.splitNames[index])
+                        MouseArea {
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onEntered: {
+                            root.cursorActive = true
+                            root.focusSection = "mode"
+                            root.modeIndex = 1
+                          }
+                          onClicked: {
+                            root.modeIndex = 1
+                            nym.setTwoHop(false)
+                            root.persistSetting("twoHop", false)
+                          }
                         }
                       }
                     }
                   }
+                }
 
-                  TextField {
-                    id: splitNameField
-                    width: parent.width
-                    placeholderText: "Name or path, e.g. ssh or /usr/bin/ssh"
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                    foreground: root.foreground
-                    hasCursor: root.cursorActive && root.focusSection === "split" && root.splitIndex === root.splitNames.length
-                    onHoveredChanged: if (hovered) {
+                ButtonGroup {
+                  id: profileGroup
+                  width: parent.width
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  focusable: false
+                  cursorIndex: root.cursorActive && root.focusSection === "profile" ? root.profileIndex : -1
+                  value: nym.profile === "custom" ? "" : nym.profile
+                  options: [
+                    { value: "fastest", label: "Fastest", tooltip: "Closest servers, 2-hop WireGuard" },
+                    { value: "safest", label: "Safest", tooltip: "2-hop cross-jurisdiction with domain fronting" },
+                    { value: "most-private", label: "Private", tooltip: "5-hop mixnet routing with cover traffic" },
+                    { value: "random", label: "Random", tooltip: "Randomized 2-hop entry & exit" }
+                  ]
+                  onHovered: function(index, isHovered) {
+                    if (isHovered) {
                       root.cursorActive = true
-                      root.focusSection = "split"
-                      root.splitIndex = root.splitNames.length
-                    }
-                    onAccepted: root.submitSplitName()
-                    Keys.onEscapePressed: {
-                      splitNameField.text = ""
-                      keyCatcher.forceActiveFocus()
+                      root.focusSection = "profile"
+                      root.profileIndex = index
                     }
                   }
-
-                  SearchableDropdown {
-                    id: splitPicker
-                    width: parent.width
-                    label: "Running"
-                    placeholderText: "Search running processes"
-                    triggerLabel: "Add a running process"
-                    emptyText: "No matching processes"
-                    fontFamily: root.fontFamily
-                    foreground: root.foreground
-                    hasCursor: root.cursorActive && root.focusSection === "split" && root.splitIndex === root.splitNames.length + 1
-                    options: root.runningProcessOptions
-                    value: ""
-                    onHovered: function(on) {
-                      if (on) {
-                        root.cursorActive = true
-                        root.focusSection = "split"
-                        root.splitIndex = root.splitNames.length + 1
-                      }
-                    }
-                    onChanged: function(value) { root.addSplitName(value) }
+                  onChanged: function(value) {
+                    if (value === "") return
+                    nym.setProfile(value)
+                    root.persistSetting("profile", value)
                   }
                 }
               }
+
+              PanelSeparator {
+                visible: nym.installed
+                foreground: root.foreground
+              }
+
+              // Locations
+              Column {
+                visible: nym.installed
+                width: parent.width
+                spacing: Style.space(8)
+
+                PanelSectionHeader {
+                  text: "LOCATIONS"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                SearchableDropdown {
+                  id: entryPicker
+                  width: parent.width
+                  label: "Entry"
+                  placeholderText: "Search entry countries"
+                  emptyText: "No entry countries"
+                  fontFamily: root.fontFamily
+                  foreground: root.foreground
+                  hasCursor: root.cursorActive && root.focusSection === "entry"
+                  options: root.entryOptions
+                  value: root.entrySelectorValue
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "entry"
+                    }
+                  }
+                  onChanged: function(value) { root.chooseEntry(value) }
+                }
+
+                SearchableDropdown {
+                  id: exitPicker
+                  width: parent.width
+                  label: "Exit"
+                  placeholderText: "Search exit countries"
+                  emptyText: "No exit countries"
+                  fontFamily: root.fontFamily
+                  foreground: root.foreground
+                  hasCursor: root.cursorActive && root.focusSection === "exit"
+                  options: root.exitOptions
+                  value: root.exitSelectorValue
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "exit"
+                    }
+                  }
+                  onChanged: function(value) { root.chooseExit(value) }
+                }
+              }
+
+              PanelSeparator {
+                visible: nym.installed
+                foreground: root.foreground
+              }
+
+              // Configure drill-down rows (no toggle on Split tunneling on Screen 1)
+              Column {
+                visible: nym.installed
+                width: parent.width
+                spacing: Style.space(6)
+
+                MenuNavRow {
+                  visible: root.splitVisible
+                  width: parent.width
+                  iconText: "󰒍"
+                  title: "Split tunneling"
+                  valueText: Model.splitSummaryText(nym.splitEnabled, root.splitNames, nym.splitAttached)
+                  valueAccent: nym.splitEnabled && root.splitNames.length > 0
+                  hasCursor: root.cursorActive && root.focusSection === "splitNav"
+                  foreground: root.foreground
+                  accent: root.accent
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "splitNav"
+                    }
+                  }
+                  onClicked: root.pushPage("split")
+                }
+
+                MenuNavRow {
+                  width: parent.width
+                  iconText: "󰺵"
+                  title: "Mixnet tuning"
+                  valueText: Model.mixnetSummaryText({
+                    averagePacketDelay: nym.mixnetAveragePacketDelay,
+                    messageSendingDelay: nym.mixnetMessageSendingDelay,
+                    disablePoissonRate: nym.mixnetDisablePoissonRate
+                  })
+                  valueAccent: !nym.twoHop
+                  hasCursor: root.cursorActive && root.focusSection === "mixnetNav"
+                  foreground: root.foreground
+                  accent: root.accent
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "mixnetNav"
+                    }
+                  }
+                  onClicked: root.pushPage("mixnet")
+                }
+
+                MenuNavRow {
+                  width: parent.width
+                  iconText: "󰒓"
+                  title: "Settings"
+                  valueText: root.settingsSummaryText()
+                  hasCursor: root.cursorActive && root.focusSection === "settingsNav"
+                  foreground: root.foreground
+                  accent: root.accent
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "settingsNav"
+                    }
+                  }
+                  onClicked: root.pushPage("settings")
+                }
+              }
+            }
+          }
+        }
+
+        // Layer 1: Split Tunneling, Mixnet Tuning, Settings, or Account
+        Item {
+          id: level1Layer
+          width: slideViewport.width
+          height: slideViewport.height
+          x: root.stackDepth === 0 ? width : (root.stackDepth === 1 ? 0 : -width * 0.22)
+          opacity: root.stackDepth === 1 ? 1.0 : (root.stackDepth > 1 ? 0.2 : 0.0)
+          enabled: root.stackDepth === 1
+          visible: root.stackDepth >= 1 || x < width - 1
+
+          Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+          Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+          Loader {
+            id: level1Loader
+            anchors.fill: parent
+            active: level1Layer.visible && root.level1Page !== ""
+            sourceComponent: {
+              if (root.level1Page === "split") return splitComponent
+              if (root.level1Page === "mixnet") return mixnetComponent
+              if (root.level1Page === "settings") return settingsComponent
+              if (root.level1Page === "account") return accountComponent
+              return null
+            }
+          }
+        }
+
+        // Layer 2: Anti-censorship, DNS customization, App & wallet proxy, or Your account
+        Item {
+          id: level2Layer
+          width: slideViewport.width
+          height: slideViewport.height
+          x: root.stackDepth >= 2 ? 0 : width
+          opacity: root.stackDepth >= 2 ? 1.0 : 0.0
+          enabled: root.stackDepth >= 2
+          visible: root.stackDepth >= 2 || x < width - 1
+
+          Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+          Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+          Loader {
+            id: level2Loader
+            anchors.fill: parent
+            active: level2Layer.visible && root.level2Page !== ""
+            sourceComponent: {
+              if (root.level2Page === "anticensorship") return antiCensorshipComponent
+              if (root.level2Page === "dns") return dnsComponent
+              if (root.level2Page === "proxy") return proxyComponent
+              if (root.level2Page === "account") return accountComponent
+              return null
             }
           }
         }
@@ -1544,10 +1516,110 @@ Panel {
     }
   }
 
+  Component {
+    id: splitComponent
+    SplitTunnelView {
+      nym: root.service
+      splitNames: root.splitNames
+      splitEnabled: root.service.splitEnabled
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+      onToggleMasterRequested: function(on) { root.setSplitEnabledState(on) }
+      onAddRuleRequested: function(rule) { root.addSplitName(rule) }
+      onRemoveRuleRequested: function(rule) { root.removeSplitName(rule) }
+      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
+    }
+  }
+
+  Component {
+    id: mixnetComponent
+    MixnetTuningView {
+      nym: root.service
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+    }
+  }
+
+  Component {
+    id: settingsComponent
+    SettingsView {
+      nym: root.service
+      settings: root.settings
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+      onOpenSubPageRequested: function(page) { root.pushPage(page) }
+      onToggleSettingRequested: function(key) { root.toggleSetting(key) }
+      onApplyGeoCountriesRequested: function(codes) { root.applyGeoCountries(codes) }
+      onAppendGeoCountryRequested: function(code, cur) { root.appendGeoCountry(code, cur) }
+      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
+    }
+  }
+
+  Component {
+    id: antiCensorshipComponent
+    AntiCensorshipView {
+      nym: root.service
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+    }
+  }
+
+  Component {
+    id: dnsComponent
+    DnsView {
+      nym: root.service
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
+    }
+  }
+
+  Component {
+    id: proxyComponent
+    ProxyView {
+      nym: root.service
+      settings: root.settings
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+      onPersistSettingRequested: function(key, val) { root.persistSetting(key, val) }
+      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
+    }
+  }
+
+  Component {
+    id: accountComponent
+    AccountView {
+      nym: root.service
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+    }
+  }
+
   Timer {
     id: phraseTimer
     interval: 2800
-    running: root.opened && nym.active
+    running: root.opened && nym.active && root.stackDepth === 0
     repeat: true
     onTriggered: phraseSwap.restart()
   }
@@ -1564,36 +1636,6 @@ Panel {
     PropertyAnimation {
       target: hero; property: "metaOpacity"
       to: 1.0; duration: 260; easing.type: Easing.InQuad
-    }
-  }
-
-  component InfoPair: Row {
-    property string label: ""
-    property string value: ""
-    property bool urgent: false
-
-    width: parent.width
-    spacing: Style.space(8)
-
-    Text {
-      textFormat: Text.PlainText
-      text: label
-      color: root.foreground
-      opacity: 0.6
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
-    Item {
-      width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2)
-      height: 1
-    }
-    Text {
-      textFormat: Text.PlainText
-      text: value
-      color: urgent ? root.urgent : root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      elide: Text.ElideRight
     }
   }
 }

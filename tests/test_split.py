@@ -476,6 +476,106 @@ class MainTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertTrue(payload["supported"])
 
+    def test_main_list_apps_and_clear(self):
+        apps = [{"id": "firefox", "name": "Firefox", "execName": "firefox", "execPath": "/usr/bin/firefox", "icon": "firefox", "aliases": ["firefox"]}]
+        with mock.patch.object(nymsplit, "list_desktop_apps", return_value=apps):
+            stdout = _run_main(["list-apps"])
+        payload = json.loads(stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["apps"], apps)
+
+        with mock.patch.object(
+            nymsplit,
+            "clear_excludes",
+            return_value={"ok": True, "supported": True, "names": [], "attached": [], "wrappers": []},
+        ):
+            c_out = _run_main(["clear"])
+        self.assertTrue(json.loads(c_out)["ok"])
+
+
+class DesktopAppAndClearTests(unittest.TestCase):
+    def test_list_desktop_apps_parses_unwraps_and_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            user_apps = root / "user"
+            sys_apps = root / "sys"
+            user_apps.mkdir()
+            sys_apps.mkdir()
+
+            (sys_apps / "firefox.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Firefox\n"
+                "Exec=env MOZ_ENABLE_WAYLAND=1 /usr/bin/firefox %u\n"
+                "Icon=firefox\n"
+                "StartupWMClass=firefox\n"
+                "\n[Desktop Action new-window]\n"
+                "Name=New Window\n"
+                "Exec=/usr/bin/firefox --new-window\n",
+                encoding="utf-8",
+            )
+            (sys_apps / "discord-webapp.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Discord\nExec=omarchy-launch-webapp https://discord.com\n",
+                encoding="utf-8",
+            )
+            (sys_apps / "browser.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Browser\nExec=omarchy-launch-browser\n",
+                encoding="utf-8",
+            )
+            (sys_apps / "hidden.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Hidden\nExec=hidden\nNoDisplay=true\n",
+                encoding="utf-8",
+            )
+            (sys_apps / "nym-vpn-app.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=NymVPN\nExec=env LOG_FILE=1 nym-vpn-app %U\n",
+                encoding="utf-8",
+            )
+            (user_apps / "cursor.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Cursor\nExec=with-secrets /usr/share/cursor/cursor %F\nIcon=cursor\n",
+                encoding="utf-8",
+            )
+
+            apps = nymsplit.list_desktop_apps([user_apps, sys_apps])
+        names = [a["execName"] for a in apps]
+        self.assertEqual(names, ["cursor", "firefox"])
+        self.assertEqual(apps[1]["name"], "Firefox")
+        self.assertEqual(apps[1]["icon"], "firefox")
+
+    def test_wrapper_script_target_alias_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_bin = root / "opt" / "brave"
+            real_bin.parent.mkdir()
+            real_bin.write_text("", encoding="utf-8")
+            wrapper = root / "brave-origin"
+            wrapper.write_text(f"#!/bin/sh\nexec {real_bin} \"$@\"\n", encoding="utf-8")
+            with mock.patch.object(nymsplit, "_is_trusted_small_script", side_effect=lambda p: p == wrapper):
+                aliases = nymsplit._resolve_script_exec_target(wrapper)
+        self.assertEqual(aliases, ["brave"])
+
+    def test_clear_excludes_calls_clear_processes_and_cleans_wrappers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper_dir = Path(tmp)
+            mine = wrapper_dir / "ssh"
+            mine.write_text(nymsplit.wrapper_script("/usr/bin/ssh", "/usr/bin/nym-exclude"), encoding="utf-8")
+            calls = []
+
+            def fake_vpnc(args, timeout=20):
+                calls.append(args)
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "clear-processes"]:
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_WRAPPER_DIR": str(wrapper_dir)}):
+                payload = nymsplit.clear_excludes()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["wrappers"], [])
+        self.assertFalse(mine.exists())
+        self.assertIn(["split-tunnel", "clear-processes"], calls)
+
 
 def _run_main(argv, scan=None):
     code, stdout, stderr = _run_main_code(argv, scan=scan)

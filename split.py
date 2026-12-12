@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -21,6 +22,31 @@ from typing import Any
 NAME_MAX = 128
 PATH_MAX = 4096
 SKIP_NAMES = frozenset({"nym-vpnd", "nym-vpnc", "nym-exclude"})
+SKIP_APP_BASENAMES = frozenset({
+    "nym-vpn-app",
+    "nym-vpnc",
+    "nym-vpnd",
+    "nym-exclude",
+    "omarchy-launch-webapp",
+    "omarchy-launch-browser",
+    "omarchy-agent",
+    "xdg-open",
+})
+LAUNCHER_WRAPPERS = frozenset({
+    "env",
+    "with-secrets",
+    "uwsm",
+    "gamemoderun",
+    "mangohud",
+    "prime-run",
+    "dbus-launch",
+    "nohup",
+    "nice",
+    "ionice",
+})
+EXEC_LINE_RE = re.compile(r'^\s*exec\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s"\';|&]+))')
+HERE_CALL_RE = re.compile(r'^\s*"?\$\{?(?:HERE|DIR|APPDIR)\}?(?:/([^"\s]+))"?')
+DESKTOP_FIELD_RE = re.compile(r"%[fFuUdDnNickvm]")
 SKIP_WRAPPER_NAMES = frozenset({
     "netbird",
     "tailscaled",
@@ -106,10 +132,97 @@ def process_matches(needle: str, comm: str, exe: str) -> bool:
     return False
 
 
+def _is_trusted_small_script(path: Path) -> bool:
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= 2 or info.st_size > 8192:
+        return False
+    if info.st_uid != 0 or (info.st_mode & 0o022):
+        return False
+    try:
+        with path.open("rb") as fh:
+            return fh.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _resolve_script_exec_target(binary_path: Path, max_depth: int = 3) -> list[str]:
+    """Follow root-owned shell wrapper scripts to extract target binary names."""
+    aliases: list[str] = []
+    seen_paths: set[str] = set()
+    cur = binary_path
+    for _ in range(max_depth):
+        cur_s = str(cur)
+        if cur_s in seen_paths or not _is_trusted_small_script(cur):
+            break
+        seen_paths.add(cur_s)
+        try:
+            text = cur.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            break
+        next_target: Path | None = None
+        for line in text.splitlines():
+            cand: Path | None = None
+            m = EXEC_LINE_RE.match(line)
+            if m:
+                target_str = m.group(1) or m.group(2) or m.group(3) or ""
+                if not target_str or target_str.startswith("$") or target_str.startswith("-"):
+                    continue
+                if target_str.startswith("/"):
+                    cand = Path(target_str)
+                else:
+                    found = shutil.which(target_str)
+                    if not found:
+                        continue
+                    cand = Path(found)
+            else:
+                hm = HERE_CALL_RE.match(line)
+                if hm:
+                    rel = hm.group(1).strip()
+                    if rel and "/" not in rel:
+                        maybe = cur.parent / rel
+                        if maybe.exists():
+                            cand = maybe
+            if cand is None:
+                continue
+            base = normalize_name(cand.name)
+            if base and base not in aliases:
+                aliases.append(base)
+            next_target = cand
+        if next_target is None:
+            break
+        cur = next_target
+    return aliases
+
+
+def _rule_needles(rule: str) -> list[str]:
+    norm = normalize_name(rule)
+    if not norm:
+        return []
+    needles = [norm]
+    cand = Path(norm) if norm.startswith("/") else None
+    if cand is None:
+        for root in DEFAULT_BINDIRS:
+            p = Path(root) / norm
+            if p.exists():
+                cand = p
+                break
+    if cand is not None:
+        for alias in _resolve_script_exec_target(cand):
+            if alias not in needles:
+                needles.append(alias)
+    return needles
+
+
 def _proc_matches(proc: dict[str, Any], name: str) -> bool:
-    return process_matches(name, str(proc.get("comm") or ""), str(proc.get("exe") or "")) or process_matches(
-        name, str(proc.get("name") or ""), str(proc.get("exe") or "")
-    )
+    for needle in _rule_needles(name):
+        if process_matches(needle, str(proc.get("comm") or ""), str(proc.get("exe") or "")) or process_matches(
+            needle, str(proc.get("name") or ""), str(proc.get("exe") or "")
+        ):
+            return True
+    return False
 
 
 def _read_comm(proc_dir: Path) -> str:
@@ -484,6 +597,216 @@ def sync_excludes(
     }
 
 
+def _unwrap_exec_tokens(exec_value: str) -> list[str]:
+    cleaned = DESKTOP_FIELD_RE.sub("", str(exec_value or "")).strip()
+    if not cleaned:
+        return []
+    try:
+        tokens = shlex.split(cleaned)
+    except ValueError:
+        tokens = cleaned.split()
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        base = Path(tok).name.lower()
+        if base == "env":
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith("-") or "=" in tokens[idx]):
+                idx += 1
+            continue
+        if base == "uwsm":
+            idx += 1
+            while idx < len(tokens) and tokens[idx] in {"app", "--", "-s", "-t"}:
+                idx += 1
+            continue
+        if base in LAUNCHER_WRAPPERS:
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                idx += 1
+            continue
+        if base.startswith("appimaged") and idx + 2 < len(tokens) and tokens[idx + 1] == "wrap":
+            return tokens[idx + 2 :]
+        break
+    return tokens[idx:]
+
+
+def _parse_desktop_file(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    in_main = False
+    fields: dict[str, str] = {}
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("["):
+            if in_main:
+                break
+            in_main = s == "[Desktop Entry]"
+            continue
+        if not in_main or "=" not in s:
+            continue
+        key, val = s.split("=", 1)
+        key = key.strip()
+        if key not in fields:
+            fields[key] = val.strip()
+
+    if fields.get("Type", "Application") != "Application":
+        return None
+    if fields.get("NoDisplay", "").lower() == "true":
+        return None
+    if fields.get("Hidden", "").lower() == "true":
+        return None
+    if fields.get("Terminal", "").lower() == "true":
+        return None
+
+    name = fields.get("Name", "").strip()
+    exec_raw = fields.get("Exec", "").strip()
+    if not name or not exec_raw:
+        return None
+
+    tokens = _unwrap_exec_tokens(exec_raw)
+    if not tokens:
+        return None
+    cmd = tokens[0]
+    cmd_base = Path(cmd).name.lower()
+    if not cmd_base or cmd_base in SKIP_APP_BASENAMES or cmd_base in SKIP_WRAPPER_NAMES:
+        return None
+
+    resolved_path = ""
+    if cmd.startswith("/"):
+        if Path(cmd).exists():
+            resolved_path = cmd
+    else:
+        which_path = shutil.which(cmd)
+        if which_path:
+            resolved_path = which_path
+
+    exec_name = normalize_name(cmd_base)
+    if not exec_name:
+        return None
+
+    aliases: list[str] = [exec_name]
+    if resolved_path:
+        p = Path(resolved_path)
+        try:
+            res_name = normalize_name(p.resolve().name)
+            if res_name and res_name not in aliases:
+                aliases.append(res_name)
+        except OSError:
+            pass
+        for target_alias in _resolve_script_exec_target(p):
+            if target_alias not in aliases:
+                aliases.append(target_alias)
+
+    wm_class = normalize_name(fields.get("StartupWMClass", ""))
+    if wm_class and "/" not in wm_class and " " not in wm_class and wm_class not in aliases:
+        aliases.append(wm_class)
+
+    return {
+        "id": path.stem,
+        "name": name,
+        "execName": exec_name,
+        "execPath": resolved_path,
+        "icon": fields.get("Icon", "").strip(),
+        "aliases": aliases,
+    }
+
+
+def list_desktop_apps(app_dirs: list[str | Path] | None = None) -> list[dict[str, Any]]:
+    if app_dirs is None:
+        home = Path.home()
+        dirs = [
+            home / ".local" / "share" / "applications",
+            home / ".local" / "share" / "flatpak" / "exports" / "share" / "applications",
+            Path("/usr/local/share/applications"),
+            Path("/usr/share/applications"),
+            Path("/var/lib/flatpak/exports/share/applications"),
+        ]
+    else:
+        dirs = [Path(d) for d in app_dirs]
+
+    by_desktop_id: dict[str, dict[str, Any]] = {}
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        try:
+            entries = sorted(d.glob("*.desktop"))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.stem in by_desktop_id:
+                continue
+            parsed = _parse_desktop_file(entry)
+            if parsed is not None:
+                by_desktop_id[entry.stem] = parsed
+
+    by_exec: dict[str, dict[str, Any]] = {}
+    for item in by_desktop_id.values():
+        key = item["execName"]
+        existing = by_exec.get(key)
+        if existing is None:
+            by_exec[key] = item
+        else:
+            # Merge aliases and prefer entry with an icon
+            for alias in item["aliases"]:
+                if alias not in existing["aliases"]:
+                    existing["aliases"].append(alias)
+            if not existing["icon"] and item["icon"]:
+                existing["icon"] = item["icon"]
+
+    return sorted(by_exec.values(), key=lambda row: row["name"].lower())
+
+
+def clear_excludes() -> dict[str, Any]:
+    code, out, err = run_vpnc(["split-tunnel", "get"])
+    combined = _combined(out, err)
+    if code == 127:
+        return {
+            "ok": False,
+            "supported": False,
+            "names": [],
+            "attached": [],
+            "wrappers": sync_wrappers([]),
+            "error": "nym-vpnc not found",
+        }
+    if "not supported" in combined.lower():
+        return {
+            "ok": True,
+            "supported": False,
+            "names": [],
+            "attached": [],
+            "wrappers": sync_wrappers([]),
+        }
+
+    clear_code, _c_out, c_err = run_vpnc(["split-tunnel", "clear-processes"])
+    if clear_code != 0:
+        _ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
+        errors: list[str] = []
+        for pid in parse_excluded_processes(_combined(ex_out, ex_err)):
+            rc, _o, e = run_vpnc(["split-tunnel", "remove-process", str(pid)])
+            if rc != 0:
+                errors.append(f"remove-process {pid}: {(e or '').strip() or 'failed'}")
+        if errors:
+            return {
+                "ok": False,
+                "supported": True,
+                "names": [],
+                "attached": [],
+                "wrappers": sync_wrappers([]),
+                "error": "; ".join(errors) or (c_err or "").strip(),
+            }
+    return {
+        "ok": True,
+        "supported": True,
+        "names": [],
+        "attached": [],
+        "wrappers": sync_wrappers([]),
+    }
+
+
 def _emit(payload: dict[str, Any]) -> None:
     json.dump(payload, sys.stdout)
     sys.stdout.write("\n")
@@ -509,12 +832,19 @@ def _parse_exclude_args(args: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
-        _emit({"ok": False, "error": "Usage: split.py list-running | get | sync [--exclude NAME]..."})
+        _emit({"ok": False, "error": "Usage: split.py list-running | list-apps | get | clear | sync [--exclude NAME]..."})
         return 2
     command = args[0]
     if command == "list-running":
         _emit({"ok": True, "processes": [public_process(row) for row in scan_proc()]})
         return 0
+    if command == "list-apps":
+        _emit({"ok": True, "apps": list_desktop_apps()})
+        return 0
+    if command == "clear":
+        payload = clear_excludes()
+        _emit(payload)
+        return 0 if payload.get("ok") else 1
     if command == "get":
         code, out, err = run_vpnc(["split-tunnel", "get"])
         combined = _combined(out, err)

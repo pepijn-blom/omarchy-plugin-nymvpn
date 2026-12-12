@@ -265,6 +265,179 @@ function testParseStatusSplitDefaults() {
   assert.deepStrictEqual(empty.splitAttached, [])
 }
 
+function testDeriveProfileState() {
+  // MostPrivate switched to Fast -> custom!
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryAuto: true,
+    exitAuto: true,
+    entryExcludeUser: true,
+    exitExcludeUser: true,
+    frontingMode: "onRetry"
+  }), "custom")
+  // Fastest
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryAuto: true,
+    exitAuto: true,
+    entryExcludeUser: false,
+    exitExcludeUser: false,
+    frontingMode: "onRetry"
+  }), "fastest")
+  // Safest
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryAuto: true,
+    exitAuto: true,
+    entryExcludeUser: true,
+    exitExcludeUser: true,
+    frontingMode: "always"
+  }), "safest")
+  // Most private
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: false,
+    entryAuto: true,
+    exitAuto: true,
+    entryExcludeUser: true,
+    exitExcludeUser: true,
+    frontingMode: "onRetry"
+  }), "most-private")
+  // Random
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryRandom: true,
+    exitRandom: true,
+    frontingMode: "onRetry"
+  }), "random")
+  // Explicit country -> custom
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryCountry: "NL"
+  }), "custom")
+}
+
+function testMixnetHelpers() {
+  assert.strictEqual(Model.mixnetExpectedLatencyMs(null), 690)
+  assert.strictEqual(Model.mixnetExpectedLatencyMs(0), 600)
+  assert.strictEqual(Model.mixnetExpectedLatencyMs(15), 690)
+  assert.strictEqual(Model.mixnetExpectedLatencyMs(200), 1800)
+  assert.strictEqual(Model.mixnetPacketRateLabel(10, false), "Up to 2 Mbps")
+  assert.strictEqual(Model.mixnetPacketRateLabel(20, false), "Up to 1 Mbps")
+  assert.strictEqual(Model.mixnetPacketRateLabel(30, false), "Up to 0.7 Mbps")
+  assert.strictEqual(Model.mixnetPacketRateLabel(10, true), "Unthrottled")
+  assert.strictEqual(Model.mixnetSummaryText({ averagePacketDelay: 15, messageSendingDelay: 20, disablePoissonRate: false }), "1 Mbps · 690 ms")
+}
+
+function testFormatRouteAndDate() {
+  assert.strictEqual(Model.formatConnectedRoute({
+    running: true,
+    twoHop: true,
+    entryCountry: "NL",
+    exitCountry: "CH"
+  }), "Fast · NL → CH")
+  assert.strictEqual(Model.formatConnectedRoute({
+    running: true,
+    twoHop: false,
+    entryRandom: true,
+    exitRandom: true
+  }), "Mixnet · Random → Random")
+  assert.strictEqual(Model.formatConnectedRoute({ connecting: true }), "Connecting…")
+  assert.strictEqual(Model.formatDateLabel("2027-07-31T03:25:07Z"), "31 July 2027")
+}
+
+function testSplitCatalogAndFiltering() {
+  const apps = Model.parseDesktopApps(JSON.stringify({
+    ok: true,
+    apps: [
+      { id: "brave-origin", name: "Brave Origin", execName: "brave-origin", execPath: "/usr/bin/brave-origin", icon: "brave-origin", aliases: ["brave-origin", "brave"] },
+      { id: "firefox", name: "Firefox", execName: "firefox", execPath: "/usr/bin/firefox", icon: "firefox", aliases: ["firefox"] }
+    ]
+  }))
+  const running = [
+    { name: "brave", pids: [101, 102], exe: "/opt/brave-origin-bin/brave" },
+    { name: "ssh", pids: [55], exe: "/usr/bin/ssh" }
+  ]
+  const catalog = Model.buildSplitCatalog(apps, running, ["brave-origin", "ssh"], [{ name: "brave-origin", pids: [101, 102] }], ["ssh"])
+  const braveRow = catalog.find(x => x.toggleKey === "brave-origin")
+  assert.ok(braveRow)
+  assert.strictEqual(braveRow.isDirect, true)
+  assert.deepStrictEqual(braveRow.runningPids, [101, 102])
+  // Running 'brave' should be claimed by Brave Origin, not duplicated
+  assert.ok(!catalog.some(x => x.key === "brave" && !x.isDesktopApp))
+  // Custom rule 'ssh' should appear
+  const sshRow = catalog.find(x => x.key === "ssh")
+  assert.ok(sshRow && sshRow.isDirect && sshRow.hasWrapper)
+
+  const appsTab = Model.filterSplitCatalog(catalog, "apps", "")
+  assert.strictEqual(appsTab[0].isDirect, true)
+  const directTab = Model.filterSplitCatalog(catalog, "direct", "")
+  assert.strictEqual(directTab.length, 2)
+  const runningTab = Model.filterSplitCatalog(catalog, "running", "ssh")
+  assert.strictEqual(runningTab.length, 1)
+
+  assert.strictEqual(Model.canQuickAddSplitQuery("curl", ["ssh"]), "curl")
+  assert.strictEqual(Model.canQuickAddSplitQuery("ssh", ["ssh"]), "")
+  assert.strictEqual(Model.canQuickAddSplitQuery("nym-vpnd", []), "")
+  assert.strictEqual(Model.splitSummaryText(false, ["ssh", "netbird"], []), "Off · 2 saved")
+  assert.strictEqual(Model.splitSummaryText(true, ["brave-origin"], [{ name: "brave-origin", pids: [1, 2] }]), "1 Direct · 2 bypassed")
+}
+
+function testValidators() {
+  assert.strictEqual(Model.validateDnsInput("1.1.1.1"), "1.1.1.1")
+  assert.strictEqual(Model.validateDnsInput("tls://9.9.9.9#dns.quad9.net"), "tls://9.9.9.9#dns.quad9.net")
+  assert.strictEqual(Model.validateDnsInput("999.1.1.1"), "")
+  assert.strictEqual(Model.validateDnsInput("not an ip"), "")
+  assert.strictEqual(Model.validatePort("1080"), 1080)
+  assert.strictEqual(Model.validatePort("0"), 0)
+  assert.strictEqual(Model.validatePort("70000"), 0)
+  assert.strictEqual(Model.validatePort("abc"), 0)
+}
+
+function testGatewaySelectorAndLocationOptions() {
+  assert.strictEqual(Model.gatewaySelectorValue("NL", false, false, false), "NL")
+  assert.strictEqual(Model.gatewaySelectorValue("", true, false, false), "auto")
+  assert.strictEqual(Model.gatewaySelectorValue("", true, true, false), "auto-foreign")
+  assert.strictEqual(Model.gatewaySelectorValue("", false, false, true), "random")
+
+  const countries = [
+    { code: "BE", name: "Belgium", count: 3 },
+    { code: "NL", name: "Netherlands", count: 8 }
+  ]
+  const optsAutoConnected = Model.locationOptions(countries, [], {
+    kind: "entry",
+    selectedValue: "auto",
+    connectedCountry: "NL",
+    running: true
+  })
+  assert.strictEqual(optsAutoConnected[0].value, "auto")
+  assert.strictEqual(optsAutoConnected[0].label, "Auto · Netherlands")
+  assert.strictEqual(optsAutoConnected[1].value, "auto-foreign")
+  assert.strictEqual(optsAutoConnected[1].label, "Auto · Different jurisdiction")
+  assert.strictEqual(optsAutoConnected[2].value, "random")
+  assert.strictEqual(optsAutoConnected[2].label, "Random")
+  assert.strictEqual(optsAutoConnected[3].value, "BE")
+  assert.strictEqual(optsAutoConnected[4].value, "NL")
+
+  const optsForeignConnected = Model.locationOptions(countries, [], {
+    kind: "exit",
+    selectedValue: "auto-foreign",
+    connectedCountry: "BE",
+    running: true
+  })
+  assert.strictEqual(optsForeignConnected[1].label, "Auto (Foreign) · Belgium")
+
+  assert.strictEqual(Model.formatConnectedRoute({
+    running: true,
+    twoHop: true,
+    entryCountry: "",
+    exitCountry: "",
+    connectedEntryCountry: "NL",
+    connectedExitCountry: "BE",
+    entryRandom: false,
+    exitRandom: true
+  }), "Fast · NL → BE")
+}
+
 testParseStatusDefaults()
 testParseStatusJson()
 testParseStatusCoercesAndDropsJunk()
@@ -290,4 +463,10 @@ testProcessOptions()
 testAttachedCount()
 testRunningCount()
 testParseStatusSplitDefaults()
+testDeriveProfileState()
+testMixnetHelpers()
+testFormatRouteAndDate()
+testSplitCatalogAndFiltering()
+testValidators()
+testGatewaySelectorAndLocationOptions()
 console.log("ok")

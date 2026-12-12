@@ -22,23 +22,55 @@ Item {
   property bool twoHop: true
   property bool ipv6: true
   property bool circumvention: false
+  property string bridgeMode: "off"
+  property string transportPreference: "auto"
+  property string frontingMode: "onRetry"
   property bool gatewayIndependence: false
   property bool lanAllow: true
   property bool adBlock: false
   property bool customDns: false
+  property var customDnsList: []
+  property var defaultDnsList: []
+  property bool defaultDnsQuad9: true
   property bool residentialExit: false
   property string profile: "fastest"
   property bool profileSupported: false
+  property bool entryAuto: false
+  property bool exitAuto: false
+  property bool entryExcludeUser: false
+  property bool exitExcludeUser: false
+  property bool entryRandom: false
+  property bool exitRandom: false
   property bool geoExclusion: false
   property string geoExclusionCountries: ""
   property bool sentry: false
   property bool networkStats: false
+  property bool autoConnect: false
+  property var mixnetLoopCoverDelay: null
+  property var mixnetAveragePacketDelay: null
+  property var mixnetMessageSendingDelay: null
+  property bool mixnetDisablePoissonRate: false
+  property bool mixnetDisableBackgroundCover: false
+  property string socks5State: "Disabled"
+  property bool socks5Enabled: false
+  property string socks5Listen: ""
+  property string httpRpcListen: ""
+  property string socks5Error: ""
+  property int socks5Connections: 0
+  property string subscriptionStatus: ""
+  property string subscriptionValidUntilUtc: ""
+  property int remainingDevices: 0
+  property string accountIdDetail: ""
+  property string deviceIdDetail: ""
+  property bool accountDetailsLoading: false
   property bool diagnosing: false
   property string diagnosticSummary: ""
   property string statusText: "Checking…"
   property string tunnelState: "Unknown"
   property string entryCountry: ""
   property string exitCountry: ""
+  property string connectedEntryCountry: ""
+  property string connectedExitCountry: ""
   property bool accountSet: false
   property bool bandwidthExceeded: false
   property double usedGb: 0
@@ -51,10 +83,14 @@ Item {
   property string actionStatus: ""
   property string lastError: ""
   property bool splitSupported: true
+  property bool splitEnabled: true
   property var splitAttached: []
+  property var splitWrappers: []
   property var runningProcesses: []
+  property var desktopApps: []
   property var _splitPending: null
   readonly property bool splitSyncing: splitSyncProcess.running
+  readonly property bool appsLoading: desktopAppsProcess.running
 
   property bool loggingIn: false
 
@@ -72,6 +108,7 @@ Item {
   readonly property string helperPath: resolveScript("status.py")
   readonly property string loginPath: resolveScript("login.py")
   readonly property string splitPath: resolveScript("split.py")
+  readonly property string rpcPath: resolveScript("daemon_rpc.py")
 
   property string _dumpOutput: ""
   property string _dumpError: ""
@@ -83,7 +120,11 @@ Item {
   property string _splitSyncOutput: ""
   property string _splitListOutput: ""
   property string _splitGetOutput: ""
+  property string _desktopAppsOutput: ""
+  property string _accountGetOutput: ""
+  property string _deviceGetOutput: ""
   property bool _splitProbed: false
+  property var _pendingMixnetFallback: null
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
@@ -124,21 +165,50 @@ Item {
     twoHop = parsed.twoHop === true
     ipv6 = parsed.ipv6 !== false
     circumvention = parsed.circumvention === true
+    bridgeMode = String(parsed.bridgeMode || "off")
+    transportPreference = String(parsed.transportPreference || "auto")
+    frontingMode = String(parsed.frontingMode || "onRetry")
     gatewayIndependence = parsed.gatewayIndependence === true
     lanAllow = parsed.lanAllow !== false
     adBlock = parsed.adBlock === true
     customDns = parsed.customDns === true
+    customDnsList = Array.isArray(parsed.customDnsList) ? parsed.customDnsList : []
+    defaultDnsList = Array.isArray(parsed.defaultDnsList) ? parsed.defaultDnsList : []
+    defaultDnsQuad9 = parsed.defaultDnsQuad9 !== false
     residentialExit = parsed.residentialExit === true
     profile = String(parsed.profile || "fastest")
     profileSupported = parsed.profileSupported === true
+    entryAuto = parsed.entryAuto === true
+    exitAuto = parsed.exitAuto === true
+    entryExcludeUser = parsed.entryExcludeUser === true
+    exitExcludeUser = parsed.exitExcludeUser === true
+    entryRandom = parsed.entryRandom === true
+    exitRandom = parsed.exitRandom === true
     geoExclusion = parsed.geoExclusion === true
     geoExclusionCountries = String(parsed.geoExclusionCountries !== undefined && parsed.geoExclusionCountries !== null ? parsed.geoExclusionCountries : "")
     sentry = parsed.sentry === true
     networkStats = parsed.networkStats === true
+    autoConnect = parsed.autoConnect === true
+    mixnetLoopCoverDelay = parsed.mixnetLoopCoverDelay
+    mixnetAveragePacketDelay = parsed.mixnetAveragePacketDelay
+    mixnetMessageSendingDelay = parsed.mixnetMessageSendingDelay
+    mixnetDisablePoissonRate = parsed.mixnetDisablePoissonRate === true
+    mixnetDisableBackgroundCover = parsed.mixnetDisableBackgroundCover === true
+    socks5State = String(parsed.socks5State || "Disabled")
+    socks5Enabled = parsed.socks5Enabled === true
+    socks5Listen = String(parsed.socks5Listen || "")
+    httpRpcListen = String(parsed.httpRpcListen || "")
+    socks5Error = String(parsed.socks5Error || "")
+    socks5Connections = Number(parsed.socks5Connections || 0)
+    subscriptionStatus = String(parsed.subscriptionStatus || "")
+    subscriptionValidUntilUtc = String(parsed.subscriptionValidUntilUtc || "")
+    remainingDevices = Number(parsed.remainingDevices || 0)
     statusText = String(parsed.statusText || (installed ? "Disconnected" : "Not installed"))
     tunnelState = String(parsed.state || "Unknown")
     entryCountry = String(parsed.entryCountry || "")
     exitCountry = String(parsed.exitCountry || "")
+    connectedEntryCountry = String(parsed.connectedEntryCountry || "")
+    connectedExitCountry = String(parsed.connectedExitCountry || "")
     accountSet = parsed.accountSet === true
     bandwidthExceeded = parsed.bandwidthExceeded === true
     usedGb = Number(parsed.usedGb || 0)
@@ -193,14 +263,10 @@ Item {
 
     var items = [
       { key: "ipv6", current: snapshot.ipv6, fn: setIpv6 },
-      { key: "twoHop", current: snapshot.twoHop, fn: setTwoHop },
       { key: "adBlock", current: snapshot.adBlock, fn: setAdBlock },
       { key: "lanAllow", current: snapshot.lanAllow, fn: setLanAllow },
-      { key: "circumvention", current: snapshot.circumvention, fn: setCircumvention },
       { key: "gatewayIndependence", current: snapshot.gatewayIndependence, fn: setGatewayIndependence },
       { key: "residentialExit", current: snapshot.residentialExit, fn: setResidentialExit },
-      { key: "customDns", current: snapshot.customDns, fn: setCustomDns },
-      { key: "geoExclusion", current: snapshot.geoExclusion, fn: setGeoExclusion },
       { key: "sentry", current: snapshot.sentry, fn: setSentry },
       { key: "networkStats", current: snapshot.networkStats, fn: setNetworkStats }
     ]
@@ -215,12 +281,6 @@ Item {
       }
     }
 
-    if (settings && settings.customDnsServers !== undefined && settings.customDnsServers !== null && _syncedSettings.customDnsServers !== settings.customDnsServers) {
-      _syncedSettings.customDnsServers = settings.customDnsServers
-      setCustomDnsServers(settings.customDnsServers)
-      return
-    }
-
     if (settings && settings.geoExclusionCountries !== undefined && settings.geoExclusionCountries !== null) {
       var wantGeo = normalizeGeoCountries(settings.geoExclusionCountries)
       var haveGeo = normalizeGeoCountries(snapshot.geoExclusionCountries)
@@ -231,13 +291,13 @@ Item {
       }
     }
 
-    if (settings && settings.defaultEntryCountry && !snapshot.entryCountry && _syncedSettings.defaultEntryCountry !== settings.defaultEntryCountry) {
+    if (settings && settings.defaultEntryCountry && !snapshot.entryCountry && !snapshot.entryAuto && !snapshot.entryRandom && _syncedSettings.defaultEntryCountry !== settings.defaultEntryCountry) {
       _syncedSettings.defaultEntryCountry = settings.defaultEntryCountry
       setEntryCountry(settings.defaultEntryCountry)
       return
     }
 
-    if (settings && settings.defaultExitCountry && !snapshot.exitCountry && _syncedSettings.defaultExitCountry !== settings.defaultExitCountry) {
+    if (settings && settings.defaultExitCountry && !snapshot.exitCountry && !snapshot.exitAuto && !snapshot.exitRandom && _syncedSettings.defaultExitCountry !== settings.defaultExitCountry) {
       _syncedSettings.defaultExitCountry = settings.defaultExitCountry
       setExitCountry(settings.defaultExitCountry)
       return
@@ -260,12 +320,17 @@ Item {
       return
     }
     if (!parsed || typeof parsed !== "object") return
+    var wasRunning = running
     if (parsed.running !== undefined) running = parsed.running === true
     if (parsed.connecting !== undefined) connecting = parsed.connecting === true
     if (running) {
       _userIntentConnected = true
       _reconnectRetries = 0
       autoReconnectTimer.stop()
+      if (!wasRunning) delayedRefresh.restart()
+    } else if (wasRunning && !running) {
+      connectedEntryCountry = ""
+      connectedExitCountry = ""
     }
     if (parsed.state) tunnelState = String(parsed.state)
     if (parsed.statusText) statusText = String(parsed.statusText)
@@ -376,11 +441,28 @@ Item {
     hardDisconnect()
   }
 
+  function recomputeOptimisticProfile() {
+    profile = Model.deriveProfileState({
+      twoHop: twoHop,
+      circumvention: circumvention,
+      frontingMode: frontingMode,
+      entryCountry: entryCountry,
+      exitCountry: exitCountry,
+      entryAuto: entryAuto,
+      exitAuto: exitAuto,
+      entryExcludeUser: entryExcludeUser,
+      exitExcludeUser: exitExcludeUser,
+      entryRandom: entryRandom,
+      exitRandom: exitRandom
+    })
+  }
+
   function setTwoHop(enabled) {
     if (!installed) return
     var on = enabled === true || enabled === "wg" || enabled === "on"
     twoHop = on
     _syncedSettings["twoHop"] = on
+    recomputeOptimisticProfile()
     runAction(["nym-vpnc", "tunnel", "set", "--two-hop", on ? "on" : "off"])
   }
 
@@ -391,11 +473,94 @@ Item {
     runAction(["nym-vpnc", "tunnel", "set", "--ipv6", ipv6 ? "on" : "off"])
   }
 
-  function setCircumvention(enabled) {
+  function setBridgeMode(mode) {
     if (!installed) return
-    circumvention = enabled === true
+    var m = String(mode || "off").toLowerCase()
+    if (m !== "off" && m !== "auto" && m !== "on") m = "off"
+    bridgeMode = m
+    circumvention = m !== "off"
+    _syncedSettings["bridgeMode"] = m
     _syncedSettings["circumvention"] = circumvention
-    runAction(["nym-vpnc", "tunnel", "set", "--circumvention-transports", circumvention ? "on" : "off"])
+    recomputeOptimisticProfile()
+    runAction(["nym-vpnc", "tunnel", "set", "--bridge-mode", m])
+  }
+
+  function setCircumvention(enabled) {
+    setBridgeMode(enabled === true ? "on" : "off")
+  }
+
+  function setTransportPreference(pref) {
+    if (!installed) return
+    var p = String(pref || "auto").toLowerCase()
+    if (p !== "auto" && p !== "quic" && p !== "tls" && p !== "ssh") p = "auto"
+    transportPreference = p
+    _syncedSettings["transportPreference"] = p
+    runAction(["nym-vpnc", "tunnel", "set", "--transport-preference", p])
+  }
+
+  function setFrontingMode(mode) {
+    if (!installed || rpcPath === "") return
+    var raw = String(mode || "onRetry").toLowerCase()
+    var m = raw === "always" ? "always" : (raw === "off" ? "off" : "onRetry")
+    frontingMode = m
+    _syncedSettings["frontingMode"] = m
+    recomputeOptimisticProfile()
+    runAction(["python3", rpcPath, "set-fronting", m])
+  }
+
+  function setMixnetTrafficConfig(cfg) {
+    if (!installed) return
+    var payload = {
+      loopCoverDelay: cfg && cfg.loopCoverDelay !== undefined && cfg.loopCoverDelay !== null ? Math.round(Number(cfg.loopCoverDelay)) : null,
+      averagePacketDelay: cfg && cfg.averagePacketDelay !== undefined && cfg.averagePacketDelay !== null ? Math.round(Number(cfg.averagePacketDelay)) : null,
+      messageSendingDelay: cfg && cfg.messageSendingDelay !== undefined && cfg.messageSendingDelay !== null ? Math.round(Number(cfg.messageSendingDelay)) : null,
+      disablePoissonRate: !!(cfg && cfg.disablePoissonRate),
+      disableBackgroundCoverTraffic: !!(cfg && cfg.disableBackgroundCoverTraffic)
+    }
+    mixnetLoopCoverDelay = payload.loopCoverDelay
+    mixnetAveragePacketDelay = payload.averagePacketDelay
+    mixnetMessageSendingDelay = payload.messageSendingDelay
+    mixnetDisablePoissonRate = payload.disablePoissonRate
+    mixnetDisableBackgroundCover = payload.disableBackgroundCoverTraffic
+
+    var fallbackCmd = [
+      "nym-vpnc", "tunnel", "set",
+      "--loop-cover-stream-average-delay", String(payload.loopCoverDelay !== null ? payload.loopCoverDelay : 200),
+      "--average-packet-delay", String(payload.averagePacketDelay !== null ? payload.averagePacketDelay : 15),
+      "--message-sending-delay", String(payload.messageSendingDelay !== null ? payload.messageSendingDelay : 20),
+      "--disable-real-traffic-poisson-rate", payload.disablePoissonRate ? "on" : "off"
+    ]
+    if (rpcPath !== "") {
+      _pendingMixnetFallback = fallbackCmd
+      runAction(["python3", rpcPath, "set-mixnet", "--json", JSON.stringify(payload)])
+    } else {
+      _pendingMixnetFallback = null
+      runAction(fallbackCmd)
+    }
+  }
+
+  function restoreMixnetDefaults() {
+    if (!installed) return
+    mixnetLoopCoverDelay = null
+    mixnetAveragePacketDelay = null
+    mixnetMessageSendingDelay = null
+    mixnetDisablePoissonRate = false
+    mixnetDisableBackgroundCover = false
+
+    var fallbackCmd = [
+      "nym-vpnc", "tunnel", "set",
+      "--loop-cover-stream-average-delay", "200",
+      "--average-packet-delay", "15",
+      "--message-sending-delay", "20",
+      "--disable-real-traffic-poisson-rate", "off"
+    ]
+    if (rpcPath !== "") {
+      _pendingMixnetFallback = fallbackCmd
+      runAction(["python3", rpcPath, "set-mixnet", "--restore"])
+    } else {
+      _pendingMixnetFallback = null
+      runAction(fallbackCmd)
+    }
   }
 
   function setLanAllow(enabled) {
@@ -416,7 +581,20 @@ Item {
     if (!installed) return
     customDns = enabled === true
     _syncedSettings["customDns"] = customDns
-    runAction(["nym-vpnc", "dns", customDns ? "enable" : "disable"])
+    runAction(["nym-vpnc", "dns", "custom", customDns ? "enable" : "disable"])
+  }
+
+  function setDefaultDnsQuad9(enabled) {
+    if (!installed) return
+    defaultDnsQuad9 = enabled === true
+    runAction(["nym-vpnc", "dns", "default", "quad9", "set", defaultDnsQuad9 ? "on" : "off"])
+  }
+
+  function setAutoConnect(enabled) {
+    if (!installed) return
+    autoConnect = enabled === true
+    _syncedSettings["autoConnect"] = autoConnect
+    runAction(["nym-vpnc", "auto-connect", "set", autoConnect ? "on" : "off"])
   }
 
   function setResidentialExit(enabled) {
@@ -438,23 +616,63 @@ Item {
     var p = String(name || "fastest").toLowerCase()
     profile = p
     _syncedSettings["profile"] = p
+    if (p === "fastest") {
+      twoHop = true
+      entryCountry = ""
+      exitCountry = ""
+      entryAuto = true
+      exitAuto = true
+      entryExcludeUser = false
+      exitExcludeUser = false
+      entryRandom = false
+      exitRandom = false
+      frontingMode = "onRetry"
+    } else if (p === "safest") {
+      twoHop = true
+      entryCountry = ""
+      exitCountry = ""
+      entryAuto = true
+      exitAuto = true
+      entryExcludeUser = true
+      exitExcludeUser = true
+      entryRandom = false
+      exitRandom = false
+      frontingMode = "always"
+    } else if (p === "most-private") {
+      twoHop = false
+      entryCountry = ""
+      exitCountry = ""
+      entryAuto = true
+      exitAuto = true
+      entryExcludeUser = true
+      exitExcludeUser = true
+      entryRandom = false
+      exitRandom = false
+      frontingMode = "onRetry"
+    } else if (p === "random") {
+      twoHop = true
+      entryCountry = ""
+      exitCountry = ""
+      entryAuto = false
+      exitAuto = false
+      entryExcludeUser = false
+      exitExcludeUser = false
+      entryRandom = true
+      exitRandom = true
+      frontingMode = "onRetry"
+    }
     if (profileSupported) {
       runAction(["nym-vpnc", "profile", "set", p])
     } else {
-      // Graceful fallback for v2026.12.2 daemon:
       if (p === "fastest") {
-        twoHop = true
-        circumvention = false
-        runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "on", "--circumvention-transports", "off"])
+        setBridgeMode("off")
+        runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "on"])
       } else if (p === "safest") {
-        twoHop = true
-        circumvention = true
-        runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "on", "--circumvention-transports", "on"])
+        setBridgeMode("on")
+        runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "on"])
       } else if (p === "most-private") {
-        twoHop = false
         runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "off"])
       } else if (p === "random") {
-        twoHop = true
         runAction(["nym-vpnc", "tunnel", "set", "--two-hop", "on"])
       }
     }
@@ -505,24 +723,113 @@ Item {
     diagnosticProcess.running = true
   }
 
-  function setCustomDnsServers(servers) {
+  function setCustomDnsList(servers) {
     if (!installed) return
-    var raw = String(servers || "").trim()
-    var parts = raw.split(/[\s,]+/)
-    if (parts.length === 0 || parts[0] === "") return
-    var cmd = ["nym-vpnc", "dns", "set"]
-    for (var i = 0; i < parts.length; i++) {
-      if (parts[i].length > 0) cmd.push(parts[i])
+    var clean = []
+    var seen = {}
+    var source = Array.isArray(servers) ? servers : []
+    for (var i = 0; i < source.length; i++) {
+      var v = String(source[i] || "").trim()
+      if (v === "" || seen[v]) continue
+      seen[v] = true
+      clean.push(v)
     }
-    _syncedSettings["customDnsServers"] = raw
+    customDnsList = clean
+    _syncedSettings["customDnsServers"] = clean.join(" ")
+    if (clean.length === 0) {
+      runAction(["nym-vpnc", "dns", "custom", "clear"])
+      return
+    }
+    var cmd = ["nym-vpnc", "dns", "custom", "set"]
+    for (var j = 0; j < clean.length; j++) {
+      var item = clean[j]
+      if (item.indexOf("://") >= 0) {
+        cmd.push("--url")
+        cmd.push(item)
+      } else {
+        cmd.push("--plain")
+        cmd.push(item)
+      }
+    }
     runAction(cmd)
   }
 
+  function setCustomDnsServers(servers) {
+    if (!installed) return
+    var raw = String(servers || "").trim()
+    var parts = raw === "" ? [] : raw.split(/[\s,]+/).filter(function(s) { return s.length > 0 })
+    setCustomDnsList(parts)
+  }
+
+  function enableSocks5(socksPort, rpcPort) {
+    if (!installed) return
+    var sp = Model.validatePort(socksPort) || 1080
+    var rp = Model.validatePort(rpcPort) || 8545
+    var cmd = [
+      "nym-vpnc", "socks5", "enable",
+      "--socks5-address", "127.0.0.1:" + sp,
+      "--rpc-address", "127.0.0.1:" + rp
+    ]
+    if (exitCountry !== "") {
+      cmd.push("--exit-country")
+      cmd.push(exitCountry)
+    } else {
+      cmd.push("--exit-random")
+    }
+    if (socks5Enabled) {
+      runAction(["nym-vpnc", "socks5", "disable"])
+    }
+    socks5Enabled = true
+    runAction(cmd)
+  }
+
+  function disableSocks5() {
+    if (!installed) return
+    socks5Enabled = false
+    runAction(["nym-vpnc", "socks5", "disable"])
+  }
+
   function setEntryCountry(code) {
+    if (!installed) return
+    var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto") {
+      entryCountry = ""
+      entryAuto = true
+      entryExcludeUser = false
+      entryRandom = false
+      _syncedSettings["defaultEntryCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--entry-auto-exclude-jurisdiction", "off"])
+      return
+    }
+    if (raw === "auto-foreign") {
+      entryCountry = ""
+      entryAuto = true
+      entryExcludeUser = true
+      entryRandom = false
+      _syncedSettings["defaultEntryCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--entry-auto-exclude-jurisdiction", "on"])
+      return
+    }
+    if (raw === "random") {
+      entryCountry = ""
+      entryAuto = false
+      entryExcludeUser = false
+      entryRandom = true
+      _syncedSettings["defaultEntryCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--entry-random"])
+      return
+    }
     var value = Model.asCountryCodes([code])[0] || ""
-    if (!installed || value === "") return
+    if (value === "") return
     entryCountry = value
+    entryAuto = false
+    entryExcludeUser = false
+    entryRandom = false
     _syncedSettings["defaultEntryCountry"] = value
+    recomputeOptimisticProfile()
     runAction(["nym-vpnc", "gateway", "set", "--entry-country", value])
   }
 
@@ -530,8 +837,35 @@ Item {
     splitExclude = Model.asProcessNames(names)
   }
 
+  function setSplitEnabled(enabled) {
+    var on = enabled !== false
+    splitEnabled = on
+    if (!installed || splitPath === "") return
+    if (!on) {
+      clearSplit()
+    } else if (splitExclude.length > 0) {
+      syncSplit()
+    }
+  }
+
+  function clearSplit() {
+    if (!installed || splitPath === "") return
+    if (splitSyncProcess.running) {
+      _splitPending = []
+      return
+    }
+    _splitPending = null
+    _splitSyncOutput = ""
+    splitSyncProcess.command = ["python3", splitPath, "clear"]
+    splitSyncProcess.running = true
+  }
+
   function syncSplit(names) {
     if (!installed || splitPath === "") return
+    if (!splitEnabled) {
+      clearSplit()
+      return
+    }
     var list = names !== undefined ? Model.asProcessNames(names) : splitExclude
     if (splitSyncProcess.running) {
       _splitPending = list
@@ -555,6 +889,13 @@ Item {
     splitListProcess.running = true
   }
 
+  function listDesktopApps() {
+    if (desktopAppsProcess.running || splitPath === "") return
+    _desktopAppsOutput = ""
+    desktopAppsProcess.command = ["python3", splitPath, "list-apps"]
+    desktopAppsProcess.running = true
+  }
+
   function probeSplit() {
     if (!installed || !daemon || _splitProbed || splitGetProcess.running || splitPath === "") return
     _splitProbed = true
@@ -564,11 +905,77 @@ Item {
   }
 
   function setExitCountry(code) {
+    if (!installed) return
+    var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto") {
+      exitCountry = ""
+      exitAuto = true
+      exitExcludeUser = false
+      exitRandom = false
+      _syncedSettings["defaultExitCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--exit-auto-exclude-jurisdiction", "off"])
+      return
+    }
+    if (raw === "auto-foreign") {
+      exitCountry = ""
+      exitAuto = true
+      exitExcludeUser = true
+      exitRandom = false
+      _syncedSettings["defaultExitCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--exit-auto-exclude-jurisdiction", "on"])
+      return
+    }
+    if (raw === "random") {
+      exitCountry = ""
+      exitAuto = false
+      exitExcludeUser = false
+      exitRandom = true
+      _syncedSettings["defaultExitCountry"] = ""
+      recomputeOptimisticProfile()
+      runAction(["nym-vpnc", "gateway", "set", "--exit-random"])
+      return
+    }
     var value = Model.asCountryCodes([code])[0] || ""
-    if (!installed || value === "") return
+    if (value === "") return
     exitCountry = value
+    exitAuto = false
+    exitExcludeUser = false
+    exitRandom = false
     _syncedSettings["defaultExitCountry"] = value
+    recomputeOptimisticProfile()
     runAction(["nym-vpnc", "gateway", "set", "--exit-country", value])
+  }
+
+  function loadAccountDetails() {
+    if (!installed || !daemon || !accountSet) {
+      clearAccountDetails()
+      return
+    }
+    accountDetailsLoading = true
+    if (!accountGetProcess.running) {
+      _accountGetOutput = ""
+      accountGetProcess.running = true
+    }
+    if (!deviceGetProcess.running) {
+      _deviceGetOutput = ""
+      deviceGetProcess.running = true
+    }
+  }
+
+  function clearAccountDetails() {
+    accountIdDetail = ""
+    deviceIdDetail = ""
+    accountDetailsLoading = false
+  }
+
+  function copyText(text) {
+    var s = String(text || "")
+    if (s === "") return
+    Quickshell.execDetached(["wl-copy", "--", s])
+    actionStatus = "Copied to clipboard"
+    actionStatusTimer.restart()
   }
 
   function openAccount() {
@@ -578,6 +985,7 @@ Item {
   function forgetAccount() {
     if (!installed || !accountSet || loginProcess.running) return
     var wasUp = running || connecting || active
+    clearAccountDetails()
     _userIntentConnected = false
     _reconnectRetries = 0
     autoReconnectTimer.stop()
@@ -743,9 +1151,23 @@ Item {
       var stdout = String(actionStdout.text || root._actionOutput || "")
       var stderr = String(actionStderr.text || root._actionError || "")
       if (exitCode !== 0) {
+        var command = actionProcess.command || []
+        var isMixnetRpc = false
+        for (var m = 0; m < command.length; m++) {
+          if (command[m] === "set-mixnet") {
+            isMixnetRpc = true
+            break
+          }
+        }
+        if (isMixnetRpc && root._pendingMixnetFallback !== null) {
+          var fb = root._pendingMixnetFallback
+          root._pendingMixnetFallback = null
+          Qt.callLater(function() { root.runAction(fb) })
+          return
+        }
+        root._pendingMixnetFallback = null
         root._desired = -1
         root.connecting = false
-        var command = actionProcess.command || []
         var connectFailed = false
         for (var i = 0; i < command.length; i++) {
           if (command[i] === "connect") {
@@ -763,6 +1185,7 @@ Item {
         // Do not drop queued actions here: a failed auto-sync must not
         // swallow a user toggle queued behind it. The queue drains below.
       } else {
+        root._pendingMixnetFallback = null
         root.lastError = ""
         root.actionStatus = ""
       }
@@ -832,13 +1255,13 @@ Item {
     }
   }
 
-  onRunningChanged: if (running && splitExclude.length > 0) syncSplit()
+  onRunningChanged: if (running && splitEnabled && splitExclude.length > 0) syncSplit()
 
   Timer {
     id: splitSyncTimer
     interval: 2000
     repeat: true
-    running: root.splitExclude.length > 0 && root.installed && root.daemon
+    running: root.splitEnabled && root.splitExclude.length > 0 && root.installed && root.daemon
     onTriggered: root.syncSplit()
   }
 
@@ -853,10 +1276,15 @@ Item {
       if (parsed.supported === true || parsed.supported === false) root.splitSupported = parsed.supported
       if (parsed.ok) root.splitAttached = parsed.attached
       else if (!parsed.supported) root.splitAttached = []
+      try {
+        var rawObj = JSON.parse(stdout)
+        if (rawObj && Array.isArray(rawObj.wrappers)) root.splitWrappers = Model.asProcessNames(rawObj.wrappers)
+      } catch (e) {}
       if (root._splitPending !== null) {
         var nextPending = root._splitPending
         root._splitPending = null
-        Qt.callLater(function() { root.syncSplit(nextPending) })
+        if (!root.splitEnabled) Qt.callLater(function() { root.clearSplit() })
+        else Qt.callLater(function() { root.syncSplit(nextPending) })
       }
     }
   }
@@ -869,6 +1297,60 @@ Item {
     onExited: function() {
       var stdout = String(splitListStdout.text || root._splitListOutput || "")
       root.runningProcesses = Model.parseRunningProcesses(stdout)
+    }
+  }
+
+  Process {
+    id: desktopAppsProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: desktopAppsStdout; waitForEnd: true; onStreamFinished: root._desktopAppsOutput = text }
+    onExited: function() {
+      var stdout = String(desktopAppsStdout.text || root._desktopAppsOutput || "")
+      var apps = Model.parseDesktopApps(stdout)
+      if (apps.length > 0) root.desktopApps = apps
+    }
+  }
+
+  Process {
+    id: accountGetProcess
+    running: false
+    command: ["nym-vpnc", "account", "get"]
+    stdout: StdioCollector { id: accountGetStdout; waitForEnd: true; onStreamFinished: root._accountGetOutput = text }
+    onExited: function() {
+      var text = String(accountGetStdout.text || root._accountGetOutput || "")
+      var lines = text.split(/\r?\n/)
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim()
+        var lower = line.toLowerCase()
+        if (lower.indexOf("account identity:") === 0) {
+          var val = line.split(":").slice(1).join(":").trim()
+          if (val !== "" && val.toLowerCase() !== "unset" && val.toLowerCase() !== "none") {
+            root.accountIdDetail = val
+            break
+          }
+        }
+      }
+      if (!deviceGetProcess.running) root.accountDetailsLoading = false
+    }
+  }
+
+  Process {
+    id: deviceGetProcess
+    running: false
+    command: ["nym-vpnc", "device", "get"]
+    stdout: StdioCollector { id: deviceGetStdout; waitForEnd: true; onStreamFinished: root._deviceGetOutput = text }
+    onExited: function() {
+      var text = String(deviceGetStdout.text || root._deviceGetOutput || "")
+      var lines = text.split(/\r?\n/)
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim()
+        if (line.toLowerCase().indexOf("device identity:") === 0) {
+          root.deviceIdDetail = line.split(":").slice(1).join(":").trim()
+          break
+        }
+      }
+      if (!accountGetProcess.running) root.accountDetailsLoading = false
     }
   }
 
@@ -890,10 +1372,14 @@ Item {
     }
   }
 
-  Component.onCompleted: splitExclude = Model.asProcessNames(settings ? settings.splitExclude : [])
+  Component.onCompleted: {
+    splitExclude = Model.asProcessNames(settings ? settings.splitExclude : [])
+    splitEnabled = setting("splitEnabled", true) !== false
+  }
 
   onSettingsChanged: {
     splitExclude = Model.asProcessNames(settings ? settings.splitExclude : [])
+    splitEnabled = setting("splitEnabled", true) !== false
     if (installed && daemon) refresh()
   }
 }

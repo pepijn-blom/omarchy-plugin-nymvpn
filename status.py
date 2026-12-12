@@ -220,7 +220,11 @@ COUNTRY_NAMES = {
     "ZW": "Zimbabwe",
 }
 
+import daemon_rpc  # noqa: E402
+
 ISO_RE = re.compile(r"\[([A-Z]{2})\]")
+CONNECTED_GW_IDS_RE = re.compile(r"\[([A-Za-z0-9]{20,})\].*?→.*?\[([A-Za-z0-9]{20,})\]")
+GATEWAY_ROW_RE = re.compile(r"^\s*([A-Za-z0-9]{20,})\s*(?:\||\s).*?\[([A-Z]{2})\]")
 COUNTRY_POINT_RE = re.compile(
     r"two_letter_iso_country_code:\s*\"([A-Z]{2})\"", re.IGNORECASE
 )
@@ -245,6 +249,25 @@ RESET_DT_RE = re.compile(
 ACCOUNT_ID_RE = re.compile(r"n1[0-9a-z]{20,}", re.IGNORECASE)
 UNAVAILABLE_RE = re.compile(
     r"fair_usage_data_unavailable\s*:\s*true", re.IGNORECASE
+)
+SUB_STATUS_RE = re.compile(r'status\s*:\s*"([^"]+)"')
+SUB_VALID_UNTIL_RE = re.compile(r"valid_until_utc\s*:\s*(\d+)")
+REMAINING_DEVICES_RE = re.compile(r"remaining_devices\s*:\s*(\d+)")
+OPT_UINT_RE_FMT = r"{key}\s*:\s*(None|Some\(\s*(\d+)\s*\))"
+MIX_LOOP_COVER_RE = re.compile(
+    r"poisson_parameter_for_loop_cover_stream\s*:\s*(None|Some\(\s*(\d+)\s*\))"
+)
+MIX_AVG_DELAY_RE = re.compile(
+    r"average_packet_delay\s*:\s*(None|Some\(\s*(\d+)\s*\))"
+)
+MIX_MSG_DELAY_RE = re.compile(
+    r"message_sending_average_delay\s*:\s*(None|Some\(\s*(\d+)\s*\))"
+)
+MIX_DISABLE_POISSON_RE = re.compile(
+    r"disable_poisson_rate\s*:\s*(true|false)", re.IGNORECASE
+)
+MIX_DISABLE_BG_RE = re.compile(
+    r"disable_background_cover_traffic\s*:\s*(true|false)", re.IGNORECASE
 )
 LIST_TTL_SEC = 300
 
@@ -283,6 +306,8 @@ def _empty_status() -> dict[str, Any]:
         "state": "Unknown",
         "statusText": "Unknown",
         "bandwidthExceeded": False,
+        "connectedEntryId": "",
+        "connectedExitId": "",
         "lastError": "",
     }
 
@@ -328,6 +353,10 @@ def parse_status_line(raw: str) -> dict[str, Any]:
         state_line = state_line.split(":", 1)[1].strip()
 
     parsed["statusText"] = redact(state_line)
+    gw_match = CONNECTED_GW_IDS_RE.search(state_line)
+    if gw_match:
+        parsed["connectedEntryId"] = gw_match.group(1)
+        parsed["connectedExitId"] = gw_match.group(2)
     lower = state_line.lower()
     if "bandwidthexceeded" in lower.replace(" ", ""):
         parsed["bandwidthExceeded"] = True
@@ -356,6 +385,11 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
     exit_country = ""
     entry_random = False
     exit_random = False
+    entry_auto = False
+    exit_auto = False
+    entry_exclude_user = False
+    exit_exclude_user = False
+    exit_exclude_entry = False
     residential = False
     for line in text.splitlines():
         lower = line.lower()
@@ -365,11 +399,18 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
                 entry = match.group(1).upper()
             elif "random" in lower:
                 entry_random = True
+            elif "auto" in lower:
+                entry_auto = True
+                entry_exclude_user = "exclude_user_country: true" in lower
         elif "exit point:" in lower:
             if match:
                 exit_country = match.group(1).upper()
             elif "random" in lower:
                 exit_random = True
+            elif "auto" in lower:
+                exit_auto = True
+                exit_exclude_user = "exclude_user_country: true" in lower
+                exit_exclude_entry = "exclude_entry_point_country: true" in lower
         elif "residential exit:" in lower:
             residential = _is_on(line.split(":", 1)[-1])
     return {
@@ -377,6 +418,11 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
         "exitCountry": exit_country,
         "entryRandom": entry_random,
         "exitRandom": exit_random,
+        "entryAuto": entry_auto,
+        "exitAuto": exit_auto,
+        "entryExcludeUser": entry_exclude_user,
+        "exitExcludeUser": exit_exclude_user,
+        "exitExcludeEntry": exit_exclude_entry,
         "residentialExit": residential,
     }
 
@@ -392,12 +438,41 @@ def parse_gateway_list_countries(raw: str) -> list[dict[str, Any]]:
     ]
 
 
+def parse_gateway_id_map(raw: str) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for line in str(raw or "").splitlines():
+        match = GATEWAY_ROW_RE.match(line)
+        if match:
+            mapping[match.group(1)] = match.group(2).upper()
+    return mapping
+
+
+def _parse_bridge_mode(raw: str) -> str:
+    token = str(raw or "").strip().lower()
+    if token.startswith("auto"):
+        return "auto"
+    if token.startswith("on") or _is_on(token):
+        return "on"
+    return "off"
+
+
+def _parse_transport_preference(raw: str) -> str:
+    token = str(raw or "").strip().lower()
+    if token.startswith("some(") and token.endswith(")"):
+        token = token[5:-1].strip()
+    if token in {"quic", "tls", "ssh"}:
+        return token
+    return "auto"
+
+
 def parse_tunnel_get(raw: str) -> dict[str, Any]:
+    text = str(raw or "")
     two_hop = False
     ipv6 = True
-    circumvention = False
+    bridge_mode = "off"
+    transport_pref = "auto"
     independence = False
-    for line in str(raw or "").splitlines():
+    for line in text.splitlines():
         lower = line.lower()
         value = line.split(":", 1)[-1] if ":" in line else ""
         if lower.startswith("two-hop:"):
@@ -405,14 +480,30 @@ def parse_tunnel_get(raw: str) -> dict[str, Any]:
         elif lower.startswith("ipv6:"):
             ipv6 = _is_on(value)
         elif lower.startswith("circumvention"):
-            circumvention = _is_on(value)
+            bridge_mode = _parse_bridge_mode(value)
+        elif lower.startswith("transport preference:"):
+            transport_pref = _parse_transport_preference(value)
         elif lower.startswith("gateway independence:"):
             independence = _is_on(value)
+
+    loop_match = MIX_LOOP_COVER_RE.search(text)
+    avg_match = MIX_AVG_DELAY_RE.search(text)
+    msg_match = MIX_MSG_DELAY_RE.search(text)
+    poisson_match = MIX_DISABLE_POISSON_RE.search(text)
+    bg_match = MIX_DISABLE_BG_RE.search(text)
+
     return {
         "twoHop": two_hop,
         "ipv6": ipv6,
-        "circumvention": circumvention,
+        "circumvention": bridge_mode != "off",
+        "bridgeMode": bridge_mode,
+        "transportPreference": transport_pref,
         "gatewayIndependence": independence,
+        "mixnetLoopCoverDelay": int(loop_match.group(2)) if loop_match and loop_match.group(2) else None,
+        "mixnetAveragePacketDelay": int(avg_match.group(2)) if avg_match and avg_match.group(2) else None,
+        "mixnetMessageSendingDelay": int(msg_match.group(2)) if msg_match and msg_match.group(2) else None,
+        "mixnetDisablePoissonRate": (poisson_match.group(1).lower() == "true") if poisson_match else False,
+        "mixnetDisableBackgroundCover": (bg_match.group(1).lower() == "true") if bg_match else False,
     }
 
 
@@ -434,13 +525,138 @@ def parse_adblock_get(raw: str) -> dict[str, Any]:
     return {"adBlock": enabled}
 
 
+def _format_dns_line(line: str) -> str:
+    stripped = line.strip()
+    if not stripped or ":" not in stripped:
+        return ""
+    scheme, rest = stripped.split(":", 1)
+    scheme = scheme.strip().lower()
+    rest = rest.strip()
+    if scheme == "plain":
+        parts = rest.split()
+        if not parts:
+            return ""
+        host = parts[0]
+        proto = parts[1].lower() if len(parts) > 1 else "udp/tcp"
+        if proto == "udp":
+            return f"udp://{host}"
+        if proto == "tcp":
+            return f"tcp://{host}"
+        return host
+    if scheme in {"tls", "https", "quic", "h3"}:
+        # e.g. "9.9.9.9, port = 853, server-name: dns.quad9.net"
+        host = rest.split(",", 1)[0].strip()
+        port_m = re.search(r"port\s*=\s*(\d+)", rest)
+        name_m = re.search(r"server-name\s*:\s*([^,\s]+)", rest)
+        path_m = re.search(r"query-path\s*:\s*([^,\s]+)", rest)
+        default_port = "853" if scheme in {"tls", "quic"} else "443"
+        port = port_m.group(1) if port_m else ""
+        host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        if port and port != default_port:
+            host_fmt = f"{host_fmt}:{port}"
+        url = f"{scheme}://{host_fmt}"
+        if path_m and scheme in {"https", "h3"}:
+            path = path_m.group(1)
+            if not path.startswith("/"):
+                path = "/" + path
+            url += path
+        if name_m:
+            url += f"#{name_m.group(1)}"
+        return url
+    return ""
+
+
 def parse_dns_get(raw: str) -> dict[str, Any]:
     enabled = False
+    servers: list[str] = []
     for line in str(raw or "").splitlines():
-        if "custom dns" in line.lower():
-            enabled = "enabled" in line.lower() or _is_on(line.split(":", 1)[-1] if ":" in line else line)
+        stripped = line.strip()
+        lower = stripped.lower()
+        if "custom dns" in lower:
+            enabled = "enabled" in lower or _is_on(
+                stripped.split(":", 1)[-1] if ":" in stripped else stripped
+            )
+            bracket = re.search(r"\[([^\]]+)\]", stripped)
+            if bracket:
+                for token in bracket.group(1).split():
+                    if token and token not in servers:
+                        servers.append(token)
+        else:
+            formatted = _format_dns_line(stripped)
+            if formatted and formatted not in servers:
+                servers.append(formatted)
+    return {"customDns": enabled, "customDnsList": servers}
+
+
+def parse_default_dns_get(raw: str) -> list[str]:
+    servers: list[str] = []
+    for line in str(raw or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.lower().startswith("default dns"):
+            continue
+        formatted = _format_dns_line(stripped)
+        if formatted and formatted not in servers:
+            servers.append(formatted)
+    return servers
+
+
+def parse_quad9_get(raw: str) -> dict[str, Any]:
+    enabled = True
+    found = False
+    for line in str(raw or "").splitlines():
+        if "quad9" in line.lower() and ":" in line:
+            enabled = _is_on(line.split(":", 1)[-1])
+            found = True
             break
-    return {"customDns": enabled}
+    return {"defaultDnsQuad9": enabled if found else True}
+
+
+def parse_socks5_status(raw: str) -> dict[str, Any]:
+    state = "Disabled"
+    socks_listen = ""
+    rpc_listen = ""
+    err = ""
+    connections = 0
+    for line in str(raw or "").splitlines():
+        stripped = line.strip()
+        lower = stripped.lower()
+        if ":" not in stripped:
+            continue
+        val = stripped.split(":", 1)[1].strip()
+        if lower.startswith("state:"):
+            state = val or "Disabled"
+        elif lower.startswith("socks5 listen address:"):
+            if val.lower() not in {"none", ""}:
+                socks_listen = val.removeprefix("Some(").removesuffix(")")
+        elif lower.startswith("http rpc listen address:"):
+            if val.lower() not in {"none", ""}:
+                rpc_listen = val.removeprefix("Some(").removesuffix(")")
+        elif lower.startswith("error:"):
+            if val.lower() not in {"none", ""}:
+                err = val
+        elif lower.startswith("active connections:"):
+            try:
+                connections = max(0, int(val))
+            except ValueError:
+                connections = 0
+    enabled = state.lower() not in {"disabled", "off", "unknown", ""}
+    return {
+        "socks5State": state,
+        "socks5Enabled": enabled,
+        "socks5Listen": socks_listen,
+        "httpRpcListen": rpc_listen,
+        "socks5Error": redact(err),
+        "socks5Connections": connections,
+    }
+
+
+def parse_auto_connect_get(raw: str) -> dict[str, Any]:
+    enabled = False
+    for line in str(raw or "").splitlines():
+        if "auto-connect" in line.lower() and ":" in line:
+            enabled = _is_on(line.split(":", 1)[-1])
+            break
+    return {"autoConnect": enabled}
 
 
 def parse_geo_exclusion_get(raw: str) -> dict[str, Any]:
@@ -480,14 +696,59 @@ def derive_profile(
     circumvention: bool,
     entry_point: str = "",
     exit_point: str = "",
+    *,
+    fronting_mode: str = "",
+    entry_auto: bool | None = None,
+    exit_auto: bool | None = None,
+    entry_exclude_user: bool | None = None,
+    exit_exclude_user: bool | None = None,
+    entry_random: bool | None = None,
+    exit_random: bool | None = None,
+    entry_country: str = "",
+    exit_country: str = "",
 ) -> str:
+    if entry_country or exit_country:
+        return "custom"
+
+    has_detailed_gateway = (
+        entry_auto is not None
+        or exit_auto is not None
+        or entry_random is not None
+        or exit_random is not None
+    )
+    if has_detailed_gateway and (entry_auto or exit_auto or entry_random or exit_random):
+        e_auto = bool(entry_auto)
+        x_auto = bool(exit_auto)
+        e_ex = bool(entry_exclude_user)
+        x_ex = bool(exit_exclude_user)
+        e_rand = bool(entry_random)
+        x_rand = bool(exit_random)
+        f_always = str(fronting_mode or "").lower() == "always"
+
+        if not two_hop:
+            if e_auto and x_auto and e_ex and x_ex and not f_always:
+                return "most-private"
+            return "custom"
+
+        if e_rand and (x_rand or (x_auto and x_ex)) and not f_always:
+            return "random"
+        if e_auto and x_auto and e_ex and x_ex:
+            if f_always or circumvention:
+                return "safest"
+            return "custom"
+        if e_auto and x_auto and not e_ex and not x_ex:
+            if not f_always:
+                return "fastest"
+            return "custom"
+        return "custom"
+
     if not two_hop:
         return "most-private"
     entry_lower = str(entry_point or "").lower()
     exit_lower = str(exit_point or "").lower()
     if "random" in entry_lower or "random" in exit_lower:
         return "random"
-    if circumvention:
+    if circumvention or str(fronting_mode or "").lower() == "always":
         return "safest"
     return "fastest"
 
@@ -574,11 +835,17 @@ def parse_account_summary(raw: str) -> dict[str, Any]:
     limit = _to_number(limit_match.group(1)) if limit_match else 0.0
     unavailable = bool(UNAVAILABLE_RE.search(text))
     quota_known = (not unavailable) and limit > 0
+    sub_status_m = SUB_STATUS_RE.search(text)
+    sub_valid_m = SUB_VALID_UNTIL_RE.search(text)
+    rem_dev_m = REMAINING_DEVICES_RE.search(text)
     return {
         "usedGb": used,
         "limitGb": limit,
         "resetUtc": parse_reset_utc(text),
         "quotaKnown": quota_known,
+        "subscriptionStatus": sub_status_m.group(1).strip() if sub_status_m else "",
+        "subscriptionValidUntilUtc": _iso_from_seconds(sub_valid_m.group(1)) if sub_valid_m else "",
+        "remainingDevices": int(rem_dev_m.group(1)) if rem_dev_m else 0,
     }
 
 
@@ -613,12 +880,26 @@ def default_snapshot() -> dict[str, Any]:
         "twoHop": False,
         "ipv6": True,
         "circumvention": False,
+        "bridgeMode": "off",
+        "transportPreference": "auto",
+        "frontingMode": "onRetry",
         "gatewayIndependence": False,
         "lanAllow": True,
         "adBlock": False,
         "customDns": False,
+        "customDnsList": [],
+        "defaultDnsList": [],
+        "defaultDnsQuad9": True,
         "entryCountry": "",
         "exitCountry": "",
+        "connectedEntryCountry": "",
+        "connectedExitCountry": "",
+        "entryAuto": False,
+        "exitAuto": False,
+        "entryExcludeUser": False,
+        "exitExcludeUser": False,
+        "entryRandom": False,
+        "exitRandom": False,
         "residentialExit": False,
         "accountSet": False,
         "bandwidthExceeded": False,
@@ -627,6 +908,9 @@ def default_snapshot() -> dict[str, Any]:
         "resetUtc": "",
         "quotaKnown": False,
         "quotaPercent": 0,
+        "subscriptionStatus": "",
+        "subscriptionValidUntilUtc": "",
+        "remainingDevices": 0,
         "entryCountries": [],
         "exitCountries": [],
         "recentEntry": [],
@@ -637,6 +921,18 @@ def default_snapshot() -> dict[str, Any]:
         "geoExclusionCountries": "",
         "sentry": False,
         "networkStats": False,
+        "autoConnect": False,
+        "mixnetLoopCoverDelay": None,
+        "mixnetAveragePacketDelay": None,
+        "mixnetMessageSendingDelay": None,
+        "mixnetDisablePoissonRate": False,
+        "mixnetDisableBackgroundCover": False,
+        "socks5State": "Disabled",
+        "socks5Enabled": False,
+        "socks5Listen": "",
+        "httpRpcListen": "",
+        "socks5Error": "",
+        "socks5Connections": 0,
         "lastError": "",
     }
 
@@ -651,13 +947,20 @@ def merge_snapshot(
     lan: dict[str, Any] | None = None,
     adblock: dict[str, Any] | None = None,
     dns: dict[str, Any] | None = None,
+    default_dns: list[str] | None = None,
+    quad9: dict[str, Any] | None = None,
     account: dict[str, Any] | None = None,
     summary: dict[str, Any] | None = None,
     geo_exclusion: dict[str, Any] | None = None,
     sentry: dict[str, Any] | None = None,
     network_stats: dict[str, Any] | None = None,
+    auto_connect: dict[str, Any] | None = None,
+    socks5: dict[str, Any] | None = None,
+    extras: dict[str, Any] | None = None,
     entry_countries: list[dict[str, Any]] | None = None,
     exit_countries: list[dict[str, Any]] | None = None,
+    entry_id_map: dict[str, str] | None = None,
+    exit_id_map: dict[str, str] | None = None,
     recent_entry: list[str] | None = None,
     recent_exit: list[str] | None = None,
     last_error: str = "",
@@ -682,8 +985,12 @@ def merge_snapshot(
     lan = lan or {}
     adblock = adblock or {}
     dns = dns or {}
+    quad9 = quad9 or {}
     account = account or {}
     summary = summary or {}
+    auto_connect = auto_connect or {}
+    socks5 = socks5 or {}
+    extras = extras or {}
 
     snap["running"] = bool(status.get("running"))
     snap["connecting"] = bool(status.get("connecting"))
@@ -691,14 +998,60 @@ def merge_snapshot(
     snap["statusText"] = redact(str(status.get("statusText") or snap["statusText"]))
     snap["twoHop"] = bool(tunnel.get("twoHop"))
     snap["ipv6"] = bool(tunnel.get("ipv6", True))
-    snap["circumvention"] = bool(tunnel.get("circumvention"))
+    snap["bridgeMode"] = str(tunnel.get("bridgeMode") or ("on" if tunnel.get("circumvention") else "off"))
+    snap["circumvention"] = snap["bridgeMode"] != "off" or bool(tunnel.get("circumvention"))
+    snap["transportPreference"] = str(tunnel.get("transportPreference") or "auto")
+    snap["frontingMode"] = str(extras.get("frontingMode") or "onRetry")
     snap["gatewayIndependence"] = bool(tunnel.get("gatewayIndependence"))
+    snap["mixnetLoopCoverDelay"] = tunnel.get("mixnetLoopCoverDelay")
+    snap["mixnetAveragePacketDelay"] = tunnel.get("mixnetAveragePacketDelay")
+    snap["mixnetMessageSendingDelay"] = tunnel.get("mixnetMessageSendingDelay")
+    snap["mixnetDisablePoissonRate"] = bool(tunnel.get("mixnetDisablePoissonRate", False))
+    snap["mixnetDisableBackgroundCover"] = bool(tunnel.get("mixnetDisableBackgroundCover", False))
+
+    mix_extra = extras.get("mixnetTraffic") if isinstance(extras.get("mixnetTraffic"), dict) else None
+    if mix_extra:
+        if snap["mixnetLoopCoverDelay"] is None:
+            snap["mixnetLoopCoverDelay"] = mix_extra.get("loopCoverDelay")
+        if snap["mixnetAveragePacketDelay"] is None:
+            snap["mixnetAveragePacketDelay"] = mix_extra.get("averagePacketDelay")
+        if snap["mixnetMessageSendingDelay"] is None:
+            snap["mixnetMessageSendingDelay"] = mix_extra.get("messageSendingDelay")
+        snap["mixnetDisablePoissonRate"] = bool(
+            mix_extra.get("disablePoissonRate", snap["mixnetDisablePoissonRate"])
+        )
+        snap["mixnetDisableBackgroundCover"] = bool(
+            mix_extra.get("disableBackgroundCoverTraffic", snap["mixnetDisableBackgroundCover"])
+        )
+
     snap["lanAllow"] = bool(lan.get("lanAllow", True))
     snap["adBlock"] = bool(adblock.get("adBlock"))
     snap["customDns"] = bool(dns.get("customDns"))
+    snap["customDnsList"] = list(dns.get("customDnsList") or [])
+    snap["defaultDnsList"] = list(default_dns or [])
+    snap["defaultDnsQuad9"] = bool(quad9.get("defaultDnsQuad9", True))
+
     snap["entryCountry"] = str(gateway.get("entryCountry") or "")
     snap["exitCountry"] = str(gateway.get("exitCountry") or "")
+    conn_entry_id = str(status.get("connectedEntryId") or "")
+    conn_exit_id = str(status.get("connectedExitId") or "")
+    conn_entry_cc = (entry_id_map or {}).get(conn_entry_id, "")
+    conn_exit_cc = (exit_id_map or {}).get(conn_exit_id, "")
+    if snap["running"]:
+        if not conn_entry_cc and snap["entryCountry"]:
+            conn_entry_cc = snap["entryCountry"]
+        if not conn_exit_cc and snap["exitCountry"]:
+            conn_exit_cc = snap["exitCountry"]
+    snap["connectedEntryCountry"] = conn_entry_cc
+    snap["connectedExitCountry"] = conn_exit_cc
+    snap["entryAuto"] = bool(gateway.get("entryAuto"))
+    snap["exitAuto"] = bool(gateway.get("exitAuto"))
+    snap["entryExcludeUser"] = bool(gateway.get("entryExcludeUser"))
+    snap["exitExcludeUser"] = bool(gateway.get("exitExcludeUser"))
+    snap["entryRandom"] = bool(gateway.get("entryRandom"))
+    snap["exitRandom"] = bool(gateway.get("exitRandom"))
     snap["residentialExit"] = bool(gateway.get("residentialExit"))
+
     snap["accountSet"] = bool(account.get("accountSet"))
     snap["bandwidthExceeded"] = bool(
         status.get("bandwidthExceeded") or account.get("bandwidthExceeded")
@@ -707,6 +1060,9 @@ def merge_snapshot(
     snap["limitGb"] = summary.get("limitGb", 0) or 0
     snap["resetUtc"] = str(summary.get("resetUtc") or "")
     snap["quotaKnown"] = bool(summary.get("quotaKnown"))
+    snap["subscriptionStatus"] = str(summary.get("subscriptionStatus") or "")
+    snap["subscriptionValidUntilUtc"] = str(summary.get("subscriptionValidUntilUtc") or "")
+    snap["remainingDevices"] = int(summary.get("remainingDevices") or 0)
     limit = float(snap["limitGb"] or 0)
     used = float(snap["usedGb"] or 0)
     snap["quotaPercent"] = round((used / limit) * 100, 1) if limit > 0 else 0
@@ -722,11 +1078,28 @@ def merge_snapshot(
     snap["geoExclusionCountries"] = str(geo_exclusion.get("geoExclusionCountries") or "")
     snap["sentry"] = bool(sentry.get("sentry", False))
     snap["networkStats"] = bool(network_stats.get("networkStats", False))
+    snap["autoConnect"] = bool(auto_connect.get("autoConnect", False))
+    snap["socks5State"] = str(socks5.get("socks5State") or "Disabled")
+    snap["socks5Enabled"] = bool(socks5.get("socks5Enabled", False))
+    snap["socks5Listen"] = str(socks5.get("socks5Listen") or "")
+    snap["httpRpcListen"] = str(socks5.get("httpRpcListen") or "")
+    snap["socks5Error"] = str(socks5.get("socks5Error") or "")
+    snap["socks5Connections"] = int(socks5.get("socks5Connections") or 0)
+
     snap["profile"] = derive_profile(
         snap["twoHop"],
         snap["circumvention"],
         "Random" if gateway.get("entryRandom") else snap["entryCountry"],
         "Random" if gateway.get("exitRandom") else snap["exitCountry"],
+        fronting_mode=snap["frontingMode"],
+        entry_auto=gateway.get("entryAuto"),
+        exit_auto=gateway.get("exitAuto"),
+        entry_exclude_user=gateway.get("entryExcludeUser"),
+        exit_exclude_user=gateway.get("exitExcludeUser"),
+        entry_random=gateway.get("entryRandom"),
+        exit_random=gateway.get("exitRandom"),
+        entry_country=snap["entryCountry"],
+        exit_country=snap["exitCountry"],
     )
     snap["profileSupported"] = bool(is_profile_supported())
 
@@ -789,16 +1162,60 @@ def _write_list_cache(kind: str, rows: list[dict[str, Any]]) -> None:
         return
 
 
+def _read_id_cache(kind: str) -> tuple[dict[str, str] | None, bool]:
+    path = cache_dir() / f"gateway-ids-{kind}.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, False
+    ids = payload.get("ids") if isinstance(payload, dict) else None
+    if not isinstance(ids, dict):
+        return None, False
+    try:
+        age = datetime.now(tz=timezone.utc).timestamp() - path.stat().st_mtime
+    except OSError:
+        return ids, False
+    return ids, age <= list_ttl_sec()
+
+
+def _write_id_cache(kind: str, ids: dict[str, str]) -> None:
+    path = cache_dir() / f"gateway-ids-{kind}.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"kind": kind, "ids": ids}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except OSError:
+        return
+
+
 def fetch_gateway_countries(kind: str, *, force: bool = False) -> list[dict[str, Any]]:
     cached, fresh = _read_list_cache(kind)
-    if cached is not None and fresh and not force:
+    cached_ids, fresh_ids = _read_id_cache(kind)
+    if cached is not None and fresh and cached_ids is not None and fresh_ids and not force:
         return cached
     _code, out, _err = run_vpnc(["gateway", "list", kind], timeout=40)
     rows = parse_gateway_list_countries(out)
+    id_map = parse_gateway_id_map(out)
     if rows:
         _write_list_cache(kind, rows)
+        if id_map:
+            _write_id_cache(kind, id_map)
         return rows
     return cached or []
+
+
+def collect_gateway_id_maps(two_hop: bool) -> tuple[dict[str, str], dict[str, str]]:
+    if two_hop:
+        ids, _fresh = _read_id_cache("wg")
+        mapping = ids or {}
+        return mapping, mapping
+    entry_ids, _ = _read_id_cache("mixnet-entry")
+    exit_ids, _ = _read_id_cache("mixnet-exit")
+    return entry_ids or {}, exit_ids or {}
 
 
 def collect_gateway_countries(
@@ -831,27 +1248,41 @@ def collect_snapshot(*, refresh_lists: bool = False) -> dict[str, Any]:
         )
 
     daemon = True
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with ThreadPoolExecutor(max_workers=15) as pool:
         gateway_future = pool.submit(run_vpnc, ["gateway", "get"])
         tunnel_future = pool.submit(run_vpnc, ["tunnel", "get"])
         lan_future = pool.submit(run_vpnc, ["lan", "get"])
         adblock_future = pool.submit(run_vpnc, ["ad-block", "get"])
-        dns_future = pool.submit(run_vpnc, ["dns", "get"])
+        dns_custom_future = pool.submit(run_vpnc, ["dns", "custom", "get"])
+        default_dns_future = pool.submit(run_vpnc, ["dns", "default", "get"])
+        quad9_future = pool.submit(run_vpnc, ["dns", "default", "quad9", "get"])
         account_future = pool.submit(run_vpnc, ["account", "get"])
         summary_future = pool.submit(run_vpnc, ["account", "summary"])
         geo_future = pool.submit(run_vpnc, ["geo-exclusion", "get"])
         sentry_future = pool.submit(run_vpnc, ["sentry", "get"])
         stats_future = pool.submit(run_vpnc, ["network-stats", "get"])
+        auto_connect_future = pool.submit(run_vpnc, ["auto-connect", "get"])
+        socks5_future = pool.submit(run_vpnc, ["socks5", "status"])
+        extras_future = pool.submit(daemon_rpc.get_config_extras)
+
         gateway_code, gateway_out, gateway_err = gateway_future.result()
         tunnel_code, tunnel_out, tunnel_err = tunnel_future.result()
         lan_code, lan_out, lan_err = lan_future.result()
         adblock_code, adblock_out, adblock_err = adblock_future.result()
-        dns_code, dns_out, dns_err = dns_future.result()
+        dns_code, dns_out, dns_err = dns_custom_future.result()
+        _ddns_code, ddns_out, ddns_err = default_dns_future.result()
+        _q9_code, q9_out, q9_err = quad9_future.result()
         account_code, account_out, account_err = account_future.result()
         summary_code, summary_out, summary_err = summary_future.result()
         geo_code, geo_out, geo_err = geo_future.result()
         sentry_code, sentry_out, sentry_err = sentry_future.result()
         stats_code, stats_out, stats_err = stats_future.result()
+        _ac_code, ac_out, ac_err = auto_connect_future.result()
+        _s5_code, s5_out, s5_err = socks5_future.result()
+        extras = extras_future.result()
+
+    if dns_code != 0 and not dns_out.strip():
+        dns_code, dns_out, dns_err = run_vpnc(["dns", "get"])
 
     summary = parse_account_summary(_combined(summary_out, summary_err))
     if not summary.get("quotaKnown"):
@@ -862,10 +1293,12 @@ def collect_snapshot(*, refresh_lists: bool = False) -> dict[str, Any]:
                 summary = fallback
 
     tunnel = parse_tunnel_get(_combined(tunnel_out, tunnel_err))
+    two_hop = bool(tunnel.get("twoHop"))
     entry_countries, exit_countries = collect_gateway_countries(
-        bool(tunnel.get("twoHop")),
+        two_hop,
         force=refresh_lists,
     )
+    entry_id_map, exit_id_map = collect_gateway_id_maps(two_hop)
 
     errors = []
     for code, err, out, label in (
@@ -895,13 +1328,20 @@ def collect_snapshot(*, refresh_lists: bool = False) -> dict[str, Any]:
         lan=parse_lan_get(_combined(lan_out, lan_err)),
         adblock=parse_adblock_get(_combined(adblock_out, adblock_err)),
         dns=parse_dns_get(_combined(dns_out, dns_err)),
+        default_dns=parse_default_dns_get(_combined(ddns_out, ddns_err)),
+        quad9=parse_quad9_get(_combined(q9_out, q9_err)),
         account=parse_account_get(account_out or account_err),
         summary=summary,
         geo_exclusion=parse_geo_exclusion_get(_combined(geo_out, geo_err)),
         sentry=parse_sentry_get(_combined(sentry_out, sentry_err)),
         network_stats=parse_network_stats_get(_combined(stats_out, stats_err)),
+        auto_connect=parse_auto_connect_get(_combined(ac_out, ac_err)),
+        socks5=parse_socks5_status(_combined(s5_out, s5_err)),
+        extras=extras,
         entry_countries=entry_countries,
         exit_countries=exit_countries,
+        entry_id_map=entry_id_map,
+        exit_id_map=exit_id_map,
         last_error="; ".join(errors),
     )
 

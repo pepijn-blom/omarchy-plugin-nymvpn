@@ -416,6 +416,177 @@ class ParseNewFeaturesTests(unittest.TestCase):
         self.assertEqual(nymstatus.derive_profile(two_hop=True, circumvention=False), "fastest")
         self.assertEqual(nymstatus.derive_profile(two_hop=True, circumvention=False, entry_point="Random"), "random")
 
+    def test_derive_profile_custom_and_detailed_gateways(self):
+        self.assertEqual(
+            nymstatus.derive_profile(
+                two_hop=True,
+                circumvention=False,
+                fronting_mode="onRetry",
+                entry_auto=True,
+                exit_auto=True,
+                entry_exclude_user=False,
+                exit_exclude_user=False,
+            ),
+            "fastest",
+        )
+        # MostPrivate preset flipped to Fast (two_hop=True) becomes custom!
+        self.assertEqual(
+            nymstatus.derive_profile(
+                two_hop=True,
+                circumvention=False,
+                fronting_mode="onRetry",
+                entry_auto=True,
+                exit_auto=True,
+                entry_exclude_user=True,
+                exit_exclude_user=True,
+            ),
+            "custom",
+        )
+        # Safest with fronting_mode="always" matches safest
+        self.assertEqual(
+            nymstatus.derive_profile(
+                two_hop=True,
+                circumvention=False,
+                fronting_mode="always",
+                entry_auto=True,
+                exit_auto=True,
+                entry_exclude_user=True,
+                exit_exclude_user=True,
+            ),
+            "safest",
+        )
+        # Explicit country makes profile custom
+        self.assertEqual(
+            nymstatus.derive_profile(
+                two_hop=True,
+                circumvention=False,
+                entry_country="NL",
+            ),
+            "custom",
+        )
+
+    def test_parse_tunnel_get_2026_17_fields(self):
+        raw = """IPv6: off
+Two-hop: off
+Netstack: off
+Circumvention transports: Auto
+Transport preference: Some(Quic)
+Mixnet traffic configuration: poisson_parameter_for_loop_cover_stream: Some(40), average_packet_delay: Some(15), message_sending_average_delay: Some(10)
+disable_poisson_rate: false, disable_background_cover_traffic: true
+min_mixnode_performance: None, min_gateway_mixnet_performance: None
+Gateway independence: enabled notifications: true; different node family: true; different asn: true; different subnet: true
+"""
+        parsed = nymstatus.parse_tunnel_get(raw)
+        self.assertFalse(parsed["twoHop"])
+        self.assertFalse(parsed["ipv6"])
+        self.assertEqual(parsed["bridgeMode"], "auto")
+        self.assertTrue(parsed["circumvention"])
+        self.assertEqual(parsed["transportPreference"], "quic")
+        self.assertTrue(parsed["gatewayIndependence"])
+        self.assertEqual(parsed["mixnetLoopCoverDelay"], 40)
+        self.assertEqual(parsed["mixnetAveragePacketDelay"], 15)
+        self.assertEqual(parsed["mixnetMessageSendingDelay"], 10)
+        self.assertFalse(parsed["mixnetDisablePoissonRate"])
+        self.assertTrue(parsed["mixnetDisableBackgroundCover"])
+
+    def test_parse_dns_2026_17_and_default_dns(self):
+        raw_custom = """Custom DNS: enabled
+plain: 1.1.1.1 udp/tcp
+tls: 9.9.9.9, port = 853, server-name: dns.quad9.net
+https: 8.8.8.8, port = 443, server-name: dns.google, query-path: /dns-query
+"""
+        parsed = nymstatus.parse_dns_get(raw_custom)
+        self.assertTrue(parsed["customDns"])
+        self.assertEqual(
+            parsed["customDnsList"],
+            [
+                "1.1.1.1",
+                "tls://9.9.9.9#dns.quad9.net",
+                "https://8.8.8.8/dns-query#dns.google",
+            ],
+        )
+        raw_default = """Default DNS:
+tls: 9.9.9.9, port = 853, server-name: dns.quad9.net
+"""
+        self.assertEqual(nymstatus.parse_default_dns_get(raw_default), ["tls://9.9.9.9#dns.quad9.net"])
+        self.assertTrue(nymstatus.parse_quad9_get("Quad9: on\n")["defaultDnsQuad9"])
+        self.assertFalse(nymstatus.parse_quad9_get("Quad9: off\n")["defaultDnsQuad9"])
+
+    def test_parse_socks5_and_auto_connect(self):
+        raw_s5 = """State: Enabled
+SOCKS5 Listen Address: Some(127.0.0.1:1080)
+HTTP RPC Listen Address: Some(127.0.0.1:8545)
+Error: None
+Active Connections: 3
+"""
+        s5 = nymstatus.parse_socks5_status(raw_s5)
+        self.assertTrue(s5["socks5Enabled"])
+        self.assertEqual(s5["socks5Listen"], "127.0.0.1:1080")
+        self.assertEqual(s5["httpRpcListen"], "127.0.0.1:8545")
+        self.assertEqual(s5["socks5Connections"], 3)
+        self.assertTrue(nymstatus.parse_auto_connect_get("Auto-connect: on\n")["autoConnect"])
+        self.assertFalse(nymstatus.parse_auto_connect_get("Auto-connect: off\n")["autoConnect"])
+
+    def test_account_summary_subscription_metadata_never_leaks_identity(self):
+        raw = """Some(
+    VpnAccountSummary {
+        traffic_used_gb: 25,
+        traffic_limit_gb: 25000,
+        traffic_reset_time: Some(2026-12-13 0:00:00.0 +00:00:00),
+        fair_usage_data_unavailable: false,
+        account_addr: "n1vqkyeuuw24yfdh54d3qz3dcpa0vd6m9puja2g0",
+        subscription: Some(Subscription {
+            subscription: NymVpnSubscription {
+                valid_until_utc: 1817004307,
+                status: "active",
+            },
+        }),
+        remaining_devices: 5,
+    },
+)
+"""
+        parsed = nymstatus.parse_account_summary(raw)
+        self.assertEqual(parsed["subscriptionStatus"], "active")
+        self.assertEqual(parsed["subscriptionValidUntilUtc"], "2027-07-31T03:25:07Z")
+        self.assertEqual(parsed["remainingDevices"], 5)
+        self.assertNotIn("n1vqkyeuuw24yfdh54d3qz3dcpa0vd6m9puja2g0", json.dumps(parsed))
+
+    def test_connected_gateway_ids_and_country_resolution(self):
+        wg_line = "State: Connected wg to 85.17.180.115:51822 [2TSaJhTD8DehrymqeFMRVy5zqquQLp4c4TpKrUMFichy] → 152.53.106.179:51822 [2zHiExNRKiCXVKS35SNKtK4apGfZELMpA1jJ2gVevJoz]\n"
+        parsed_wg = nymstatus.parse_status_line(wg_line)
+        self.assertEqual(parsed_wg["connectedEntryId"], "2TSaJhTD8DehrymqeFMRVy5zqquQLp4c4TpKrUMFichy")
+        self.assertEqual(parsed_wg["connectedExitId"], "2zHiExNRKiCXVKS35SNKtK4apGfZELMpA1jJ2gVevJoz")
+
+        mix_line = "State: Connected mixnet to 1.2.3.4 [3A4B5C6D7E8F9G1H2J3K4L5M6N7P8Q9R] → 5.6.7.8 [9R8Q7P6N5M4L3K2J1H9G8F7E6D5C4B3A]\n"
+        parsed_mix = nymstatus.parse_status_line(mix_line)
+        self.assertEqual(parsed_mix["connectedEntryId"], "3A4B5C6D7E8F9G1H2J3K4L5M6N7P8Q9R")
+        self.assertEqual(parsed_mix["connectedExitId"], "9R8Q7P6N5M4L3K2J1H9G8F7E6D5C4B3A")
+
+        table = """Gateways available for: Wg (2)
+ ID | Name | Location | Performance
+----+------+----------+------------
+ 2TSaJhTD8DehrymqeFMRVy5zqquQLp4c4TpKrUMFichy | Aurora | Amsterdam [NL] | High
+ 2zHiExNRKiCXVKS35SNKtK4apGfZELMpA1jJ2gVevJoz | Hermes | Brussels [BE]  | High
+"""
+        id_map = nymstatus.parse_gateway_id_map(table)
+        self.assertEqual(
+            id_map,
+            {
+                "2TSaJhTD8DehrymqeFMRVy5zqquQLp4c4TpKrUMFichy": "NL",
+                "2zHiExNRKiCXVKS35SNKtK4apGfZELMpA1jJ2gVevJoz": "BE",
+            },
+        )
+        snap = nymstatus.merge_snapshot(
+            installed=True,
+            daemon=True,
+            status=parsed_wg,
+            gateway=nymstatus.parse_gateway_get("Entry point: Auto { exclude_user_country: false }\nExit point: Random\n"),
+            entry_id_map=id_map,
+            exit_id_map=id_map,
+        )
+        self.assertEqual(snap["connectedEntryCountry"], "NL")
+        self.assertEqual(snap["connectedExitCountry"], "BE")
+
 
 if __name__ == "__main__":
     unittest.main()
