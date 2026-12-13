@@ -216,12 +216,15 @@ function asRunningProcesses(value) {
   for (var i = 0; i < value.length; i++) {
     var row = value[i] || {}
     var name = asProcessName(row.name)
-    if (name === "" || seen[name]) continue
-    seen[name] = true
+    if (name === "") continue
+    var exe = asString(row.exe, "")
+    var key = name + "\0" + exe
+    if (seen[key]) continue
+    seen[key] = true
     rows.push({
       name: name,
       pids: asPids(row.pids),
-      exe: asString(row.exe, "")
+      exe: exe
     })
   }
   return rows
@@ -668,16 +671,37 @@ function parseDesktopApps(raw) {
       if (!row || typeof row !== "object") continue
       var execName = asProcessName(row.execName)
       var name = asString(row.name, "").trim()
-      if (execName === "" || name === "" || seen[execName]) continue
-      seen[execName] = true
-      var aliases = asProcessNames(row.aliases || [execName])
-      if (aliases.indexOf(execName) < 0) aliases.unshift(execName)
+      if (execName === "" || name === "") continue
+      var execPath = asProcessPath(row.execPath)
+      var dedupeKey = execPath !== "" ? execPath : execName
+      if (seen[dedupeKey]) continue
+      seen[dedupeKey] = true
+
+      var rawPaths = asProcessNames(row.matchPaths || [])
+      var matchPaths = []
+      for (var m = 0; m < rawPaths.length; m++) {
+        if (rawPaths[m].charAt(0) === "/" && matchPaths.indexOf(rawPaths[m]) < 0) {
+          matchPaths.push(rawPaths[m])
+        }
+      }
+      if (execPath !== "" && matchPaths.indexOf(execPath) < 0) matchPaths.unshift(execPath)
+
+      var rawAliases = asProcessNames(row.aliases || [])
+      var aliases = []
+      for (var a = 0; a < rawAliases.length; a++) {
+        if ((rawAliases[a].charAt(0) === "/" || rawAliases[a] === execName) && aliases.indexOf(rawAliases[a]) < 0) {
+          aliases.push(rawAliases[a])
+        }
+      }
+      if (aliases.length === 0) aliases = matchPaths.length > 0 ? matchPaths.slice() : [execName]
+
       rows.push({
         id: asString(row.id, execName),
         name: name,
         execName: execName,
-        execPath: asString(row.execPath, ""),
+        execPath: execPath,
         icon: asString(row.icon, ""),
+        matchPaths: matchPaths,
         aliases: aliases
       })
     }
@@ -721,6 +745,10 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
   var claimedRules = {}
   var items = []
 
+  function procKey(proc) {
+    return proc.exe !== "" ? proc.exe : proc.name
+  }
+
   function findRunningPids(needles) {
     var pids = []
     var seenPid = {}
@@ -730,14 +758,20 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
       var matched = false
       for (var n = 0; n < needles.length; n++) {
         var needle = needles[n]
-        var needleBase = needle.charAt(0) === "/" ? _pathBasename(needle) : needle
-        if (proc.name === needleBase || (exeBase !== "" && exeBase === needleBase)) {
-          matched = true
-          break
+        if (needle.charAt(0) === "/") {
+          if (proc.exe !== "" && proc.exe === needle) {
+            matched = true
+            break
+          }
+        } else {
+          if (proc.name === needle || (exeBase !== "" && exeBase === needle)) {
+            matched = true
+            break
+          }
         }
       }
       if (!matched) continue
-      claimedProcs[proc.name] = true
+      claimedProcs[procKey(proc)] = true
       for (var p = 0; p < proc.pids.length; p++) {
         var pid = proc.pids[p]
         if (!seenPid[pid]) {
@@ -769,33 +803,42 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
   for (var i = 0; i < appRows.length; i++) {
     var app = appRows[i]
     if (!app || !app.execName) continue
-    var aliases = asProcessNames(app.aliases || [app.execName])
-    if (aliases.indexOf(app.execName) < 0) aliases.unshift(app.execName)
-    var needles = aliases.slice()
-    if (app.execPath && needles.indexOf(app.execPath) < 0) needles.push(app.execPath)
+    var matchPaths = []
+    var rawMatch = Array.isArray(app.matchPaths) ? app.matchPaths : []
+    for (var m = 0; m < rawMatch.length; m++) {
+      var mp = asProcessPath(rawMatch[m])
+      if (mp !== "" && matchPaths.indexOf(mp) < 0) matchPaths.push(mp)
+    }
+    var appExecPath = asProcessPath(app.execPath)
+    if (appExecPath !== "" && matchPaths.indexOf(appExecPath) < 0) matchPaths.unshift(appExecPath)
+
+    var toggleKey = appExecPath !== "" ? appExecPath : app.execName
+    var runNeedles = matchPaths.length > 0 ? matchPaths.slice() : [app.execName]
+    var ruleNeedles = matchPaths.slice()
+    if (ruleNeedles.indexOf(app.execName) < 0) ruleNeedles.push(app.execName)
 
     var matchedRule = ""
-    for (var n = 0; n < needles.length; n++) {
-      if (ruleSet[needles[n]]) {
-        matchedRule = needles[n]
+    for (var n = 0; n < ruleNeedles.length; n++) {
+      if (ruleSet[ruleNeedles[n]]) {
+        matchedRule = ruleNeedles[n]
         claimedRules[matchedRule] = true
         break
       }
     }
 
-    var runPids = findRunningPids(needles)
-    var attPids = findAttachedPids(needles)
-    var hasWrapper = !!wrapperSet[app.execName]
-    var key = matchedRule !== "" ? matchedRule : app.execName
+    var runPids = findRunningPids(matchedRule !== "" && matchedRule.charAt(0) !== "/" ? ruleNeedles : runNeedles)
+    var attPids = findAttachedPids(ruleNeedles)
+    var hasWrapper = !!(wrapperSet[app.execName] || (matchedRule !== "" && wrapperSet[matchedRule]))
+    var key = matchedRule !== "" ? matchedRule : toggleKey
 
     items.push({
       key: key,
-      toggleKey: app.execName,
+      toggleKey: toggleKey,
       label: app.name,
-      subtitle: app.execName,
+      subtitle: appExecPath || app.execName,
       icon: app.icon || "",
-      aliases: aliases,
-      execPath: app.execPath || "",
+      aliases: matchPaths.length > 0 ? matchPaths : [app.execName],
+      execPath: appExecPath,
       isDesktopApp: true,
       isDirect: matchedRule !== "",
       isRunning: runPids.length > 0,
@@ -813,14 +856,15 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
     var rPids = findRunningPids(rNeedles)
     var aPids = findAttachedPids(rNeedles)
     var base = _pathBasename(rule)
+    var isPathRule = rule.charAt(0) === "/"
     items.push({
       key: rule,
       toggleKey: rule,
       label: rule,
-      subtitle: rule.charAt(0) === "/" ? "Custom path" : "Custom process",
+      subtitle: isPathRule ? "Executable path" : ("All processes named " + rule),
       icon: "",
-      aliases: [rule, base],
-      execPath: rule.charAt(0) === "/" ? rule : "",
+      aliases: [rule],
+      execPath: isPathRule ? rule : "",
       isDesktopApp: false,
       isDirect: true,
       isRunning: rPids.length > 0,
@@ -833,21 +877,28 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
 
   for (var k = 0; k < procRows.length; k++) {
     var proc = procRows[k]
-    if (claimedProcs[proc.name]) continue
+    var pKey = procKey(proc)
+    if (claimedProcs[pKey]) continue
+    var matchedProcRule = (proc.exe !== "" && ruleSet[proc.exe])
+      ? proc.exe
+      : (ruleSet[proc.name] ? proc.name : "")
+    var procAtt = (matchedProcRule !== "" && attachedMap[matchedProcRule])
+      ? attachedMap[matchedProcRule].slice()
+      : (attachedMap[pKey] ? attachedMap[pKey].slice() : (attachedMap[proc.name] ? attachedMap[proc.name].slice() : []))
     items.push({
-      key: proc.name,
-      toggleKey: proc.name,
+      key: matchedProcRule !== "" ? matchedProcRule : pKey,
+      toggleKey: pKey,
       label: proc.name,
       subtitle: proc.exe || "Running process",
       icon: "",
-      aliases: [proc.name],
+      aliases: proc.exe !== "" ? [proc.exe, proc.name] : [proc.name],
       execPath: proc.exe || "",
       isDesktopApp: false,
-      isDirect: !!ruleSet[proc.name],
+      isDirect: matchedProcRule !== "",
       isRunning: proc.pids.length > 0,
       runningPids: proc.pids.slice(),
-      attachedPids: attachedMap[proc.name] ? attachedMap[proc.name].slice() : [],
-      hasWrapper: !!wrapperSet[proc.name],
+      attachedPids: procAtt,
+      hasWrapper: !!(wrapperSet[pKey] || wrapperSet[proc.name]),
       sectionLetter: _sectionLetterFor(proc.name)
     })
   }

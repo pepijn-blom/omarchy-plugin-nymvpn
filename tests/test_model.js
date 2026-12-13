@@ -349,24 +349,54 @@ function testSplitCatalogAndFiltering() {
   const apps = Model.parseDesktopApps(JSON.stringify({
     ok: true,
     apps: [
-      { id: "brave-origin", name: "Brave Origin", execName: "brave-origin", execPath: "/usr/bin/brave-origin", icon: "brave-origin", aliases: ["brave-origin", "brave"] },
-      { id: "firefox", name: "Firefox", execName: "firefox", execPath: "/usr/bin/firefox", icon: "firefox", aliases: ["firefox"] }
+      {
+        id: "brave-origin",
+        name: "Brave Origin",
+        execName: "brave-origin",
+        execPath: "/usr/bin/brave-origin",
+        icon: "brave-origin",
+        matchPaths: ["/usr/bin/brave-origin", "/opt/brave-origin-bin/brave"],
+        aliases: ["/usr/bin/brave-origin", "/opt/brave-origin-bin/brave", "brave", "unrelated-wmclass"]
+      },
+      {
+        id: "firefox",
+        name: "Firefox",
+        execName: "firefox",
+        execPath: "/usr/bin/firefox",
+        icon: "firefox",
+        matchPaths: ["/usr/bin/firefox"],
+        aliases: ["/usr/bin/firefox"]
+      }
     ]
   }))
+  assert.deepStrictEqual(apps[0].aliases, ["/usr/bin/brave-origin", "/opt/brave-origin-bin/brave"])
+
   const running = [
     { name: "brave", pids: [101, 102], exe: "/opt/brave-origin-bin/brave" },
+    { name: "brave", pids: [202], exe: "/opt/brave-bin/brave" },
     { name: "ssh", pids: [55], exe: "/usr/bin/ssh" }
   ]
-  const catalog = Model.buildSplitCatalog(apps, running, ["brave-origin", "ssh"], [{ name: "brave-origin", pids: [101, 102] }], ["ssh"])
-  const braveRow = catalog.find(x => x.toggleKey === "brave-origin")
+  const catalog = Model.buildSplitCatalog(
+    apps,
+    running,
+    ["/usr/bin/brave-origin", "ssh"],
+    [{ name: "/usr/bin/brave-origin", pids: [101, 102] }],
+    ["brave-origin", "ssh"]
+  )
+  const braveRow = catalog.find(x => x.toggleKey === "/usr/bin/brave-origin")
   assert.ok(braveRow)
   assert.strictEqual(braveRow.isDirect, true)
+  assert.strictEqual(braveRow.hasWrapper, true)
   assert.deepStrictEqual(braveRow.runningPids, [101, 102])
-  // Running 'brave' should be claimed by Brave Origin, not duplicated
-  assert.ok(!catalog.some(x => x.key === "brave" && !x.isDesktopApp))
-  // Custom rule 'ssh' should appear
+  // Other binary with same basename 'brave' stays separate and NOT bypassed!
+  const otherBrave = catalog.find(x => x.execPath === "/opt/brave-bin/brave")
+  assert.ok(otherBrave && !otherBrave.isDesktopApp && !otherBrave.isDirect)
+  assert.strictEqual(otherBrave.toggleKey, "/opt/brave-bin/brave")
+  assert.deepStrictEqual(otherBrave.runningPids, [202])
+  // Custom opt-in bare rule 'ssh' remains explicitly labeled
   const sshRow = catalog.find(x => x.key === "ssh")
   assert.ok(sshRow && sshRow.isDirect && sshRow.hasWrapper)
+  assert.strictEqual(sshRow.subtitle, "All processes named ssh")
 
   const appsTab = Model.filterSplitCatalog(catalog, "apps", "")
   assert.strictEqual(appsTab[0].isDirect, true)
@@ -379,7 +409,7 @@ function testSplitCatalogAndFiltering() {
   assert.strictEqual(Model.canQuickAddSplitQuery("ssh", ["ssh"]), "")
   assert.strictEqual(Model.canQuickAddSplitQuery("nym-vpnd", []), "")
   assert.strictEqual(Model.splitSummaryText(false, ["ssh", "netbird"], []), "Off · 2 saved")
-  assert.strictEqual(Model.splitSummaryText(true, ["brave-origin"], [{ name: "brave-origin", pids: [1, 2] }]), "1 Direct · 2 bypassed")
+  assert.strictEqual(Model.splitSummaryText(true, ["/usr/bin/brave-origin"], [{ name: "/usr/bin/brave-origin", pids: [1, 2] }]), "1 Direct · 2 bypassed")
 }
 
 function testValidators() {

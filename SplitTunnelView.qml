@@ -222,7 +222,7 @@ Item {
           Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: "Linux notes: already-open sockets keep their old route until the app restarts (or reconnects). /usr/bin apps also install nym-exclude wrappers in ~/.local/bin. Webapps share your browser's process."
+            text: "Linux notes: app toggles match only that app's exact executable path (never unrelated apps sharing a basename or runtime like Electron or Python). Typing a bare process name adds an explicit name-wide rule. Already-open sockets keep their old route until restart, and webapps share their browser's process."
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -379,7 +379,7 @@ Item {
           Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: "Exclude \"" + root.quickAddRule + "\""
+            text: (root.quickAddRule.charAt(0) === "/" ? "Exclude executable \"" : "Exclude all processes named \"") + root.quickAddRule + "\""
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall

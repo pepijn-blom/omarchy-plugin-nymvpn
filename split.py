@@ -47,6 +47,90 @@ LAUNCHER_WRAPPERS = frozenset({
 EXEC_LINE_RE = re.compile(r'^\s*exec\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s"\';|&]+))')
 HERE_CALL_RE = re.compile(r'^\s*"?\$\{?(?:HERE|DIR|APPDIR)\}?(?:/([^"\s]+))"?')
 DESKTOP_FIELD_RE = re.compile(r"%[fFuUdDnNickvm]")
+SHARED_RUNTIME_NAMES = frozenset({
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ash",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "env",
+    "setsid",
+    "nohup",
+    "nice",
+    "ionice",
+    "timeout",
+    "stdbuf",
+    "chrt",
+    "taskset",
+    "dbus-launch",
+    "dbus-run-session",
+    "uwsm",
+    "gamemoderun",
+    "mangohud",
+    "prime-run",
+    "xdg-open",
+    "gio",
+    "gtk-launch",
+    "systemd-run",
+    "flatpak",
+    "bwrap",
+    "firejail",
+    "snap",
+    "with-secrets",
+    "python",
+    "python2",
+    "python3",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "electron",
+    "nw",
+    "java",
+    "javaw",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "luajit",
+    "dotnet",
+    "mono",
+    "guile",
+    "gjs",
+    "cjs",
+    "wish",
+    "tclsh",
+    "rscript",
+    "awk",
+    "gawk",
+    "sed",
+    "quickshell",
+    "qs",
+    "qml",
+    "qmlscene",
+    "wine",
+    "wine64",
+    "wineserver",
+    "proton",
+    "box64",
+    "box86",
+})
+SHARED_RUNTIME_PREFIX_RE = re.compile(
+    r"^(?:python[0-9.]*|electron[0-9]*|ruby[0-9.]*|perl[0-9.]*|php[0-9.]*"
+    r"|lua[0-9.]*|qemu-[a-z0-9_.-]+|appimaged.*|omarchy-.*)$"
+)
+GENERIC_BINDIRS = frozenset({
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+})
 SKIP_WRAPPER_NAMES = frozenset({
     "netbird",
     "tailscaled",
@@ -109,21 +193,29 @@ def is_skipped_name(value: str) -> bool:
     return normalize_name(value) in SKIP_NAMES
 
 
+def _is_shared_runtime(path: Path) -> bool:
+    name = path.name.lower()
+    if not name:
+        return True
+    if name in SHARED_RUNTIME_NAMES:
+        return True
+    return bool(SHARED_RUNTIME_PREFIX_RE.match(name))
+
+
 def process_matches(needle: str, comm: str, exe: str) -> bool:
     name = normalize_name(needle)
     if not name:
         return False
     if name.startswith("/"):
-        exe_s = str(exe or "")
-        if exe_s == name:
+        exe_s = str(exe or "").strip()
+        if not exe_s:
+            return False
+        exe_clean = exe_s[:-10] if exe_s.endswith(" (deleted)") else exe_s
+        if exe_s == name or exe_clean == name:
             return True
         try:
-            if exe_s and Path(exe_s).resolve() == Path(name).resolve():
-                return True
+            return Path(exe_clean).resolve() == Path(name).resolve()
         except OSError:
-            pass
-        name = normalize_name(Path(name).name)
-        if not name:
             return False
     comm_n = normalize_name(str(comm or "").strip())
     exe_n = normalize_name(Path(str(exe or "")).name)
@@ -148,16 +240,45 @@ def _is_trusted_small_script(path: Path) -> bool:
         return False
 
 
-def _resolve_script_exec_target(binary_path: Path, max_depth: int = 3) -> list[str]:
-    """Follow root-owned shell wrapper scripts to extract target binary names."""
-    aliases: list[str] = []
+def _is_acceptable_resolved_target(source_path: Path, resolved_path: Path) -> bool:
+    if _is_shared_runtime(resolved_path) or is_skipped_name(resolved_path.name):
+        return False
+    if not resolved_path.is_file():
+        return False
+    if str(resolved_path.parent) in GENERIC_BINDIRS:
+        return resolved_path.name.lower() == source_path.name.lower()
+    return True
+
+
+def _resolve_script_exec_paths(binary_path: Path, max_depth: int = 3) -> list[str]:
+    """Follow symlinks and root-owned shell wrappers to canonical executable paths.
+
+    Never returns bare basenames or shared interpreters/runtimes so excluding one
+    app cannot bypass unrelated apps that share a basename or runtime.
+    """
+    paths: list[str] = []
     seen_paths: set[str] = set()
+
+    try:
+        direct_res = binary_path.resolve()
+    except OSError:
+        direct_res = binary_path
+    if direct_res != binary_path and not _is_trusted_small_script(direct_res):
+        if _is_acceptable_resolved_target(binary_path, direct_res):
+            res_str = str(direct_res)
+            if res_str not in paths:
+                paths.append(res_str)
+
     cur = binary_path
     for _ in range(max_depth):
         cur_s = str(cur)
         if cur_s in seen_paths or not _is_trusted_small_script(cur):
             break
         seen_paths.add(cur_s)
+        try:
+            cur_dir = cur.resolve().parent
+        except OSError:
+            cur_dir = cur.parent
         try:
             text = cur.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -168,33 +289,37 @@ def _resolve_script_exec_target(binary_path: Path, max_depth: int = 3) -> list[s
             m = EXEC_LINE_RE.match(line)
             if m:
                 target_str = m.group(1) or m.group(2) or m.group(3) or ""
-                if not target_str or target_str.startswith("$") or target_str.startswith("-"):
+                if not target_str or not target_str.startswith("/"):
                     continue
-                if target_str.startswith("/"):
-                    cand = Path(target_str)
-                else:
-                    found = shutil.which(target_str)
-                    if not found:
-                        continue
-                    cand = Path(found)
+                cand = Path(target_str)
             else:
                 hm = HERE_CALL_RE.match(line)
                 if hm:
                     rel = hm.group(1).strip()
-                    if rel and "/" not in rel:
-                        maybe = cur.parent / rel
+                    if rel and "/" not in rel and rel != "..":
+                        maybe = cur_dir / rel
                         if maybe.exists():
                             cand = maybe
             if cand is None:
                 continue
-            base = normalize_name(cand.name)
-            if base and base not in aliases:
-                aliases.append(base)
-            next_target = cand
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if _is_shared_runtime(resolved) or is_skipped_name(resolved.name):
+                continue
+            if _is_trusted_small_script(resolved):
+                next_target = resolved
+                continue
+            if _is_acceptable_resolved_target(binary_path, resolved):
+                res_str = str(resolved)
+                if res_str not in paths:
+                    paths.append(res_str)
+                next_target = resolved
         if next_target is None:
             break
         cur = next_target
-    return aliases
+    return paths
 
 
 def _rule_needles(rule: str) -> list[str]:
@@ -202,7 +327,7 @@ def _rule_needles(rule: str) -> list[str]:
     if not norm:
         return []
     needles = [norm]
-    cand = Path(norm) if norm.startswith("/") else None
+    cand: Path | None = Path(norm) if norm.startswith("/") else None
     if cand is None:
         for root in DEFAULT_BINDIRS:
             p = Path(root) / norm
@@ -210,16 +335,22 @@ def _rule_needles(rule: str) -> list[str]:
                 cand = p
                 break
     if cand is not None:
-        for alias in _resolve_script_exec_target(cand):
-            if alias not in needles:
-                needles.append(alias)
+        for target_path in _resolve_script_exec_paths(cand):
+            if target_path not in needles:
+                needles.append(target_path)
     return needles
 
 
 def _proc_matches(proc: dict[str, Any], name: str) -> bool:
+    comm = str(proc.get("comm") or "")
+    proc_name = str(proc.get("name") or "")
+    exe = str(proc.get("exe") or "")
     for needle in _rule_needles(name):
-        if process_matches(needle, str(proc.get("comm") or ""), str(proc.get("exe") or "")) or process_matches(
-            needle, str(proc.get("name") or ""), str(proc.get("exe") or "")
+        if needle.startswith("/"):
+            if process_matches(needle, comm, exe):
+                return True
+        elif process_matches(needle, comm, exe) or (
+            proc_name and proc_name != comm and process_matches(needle, proc_name, exe)
         ):
             return True
     return False
@@ -241,7 +372,7 @@ def _read_exe(proc_dir: Path) -> str:
 
 def scan_proc(proc_root: str | Path | None = None) -> list[dict[str, Any]]:
     root = Path(proc_root or "/proc")
-    grouped: dict[str, dict[str, Any]] = {}
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
     try:
         entries = list(root.iterdir())
     except OSError:
@@ -263,16 +394,15 @@ def scan_proc(proc_root: str | Path | None = None) -> list[dict[str, Any]]:
         name = normalize_name(exe_base) or normalize_name(comm)
         if not name:
             continue
-        row = grouped.get(name)
+        key = (name, exe)
+        row = grouped.get(key)
         if row is None:
             row = {"name": name, "pids": [], "exe": exe, "comm": comm}
-            grouped[name] = row
+            grouped[key] = row
         row["pids"].append(pid)
-        if not row["exe"] and exe:
-            row["exe"] = exe
     rows = []
-    for name in sorted(grouped):
-        row = grouped[name]
+    for key in sorted(grouped):
+        row = grouped[key]
         row["pids"] = sorted(set(int(pid) for pid in row["pids"]))
         rows.append(row)
     return rows
@@ -688,22 +818,12 @@ def _parse_desktop_file(path: Path) -> dict[str, Any] | None:
     if not exec_name:
         return None
 
-    aliases: list[str] = [exec_name]
+    match_paths: list[str] = []
     if resolved_path:
-        p = Path(resolved_path)
-        try:
-            res_name = normalize_name(p.resolve().name)
-            if res_name and res_name not in aliases:
-                aliases.append(res_name)
-        except OSError:
-            pass
-        for target_alias in _resolve_script_exec_target(p):
-            if target_alias not in aliases:
-                aliases.append(target_alias)
-
-    wm_class = normalize_name(fields.get("StartupWMClass", ""))
-    if wm_class and "/" not in wm_class and " " not in wm_class and wm_class not in aliases:
-        aliases.append(wm_class)
+        match_paths.append(resolved_path)
+        for target_path in _resolve_script_exec_paths(Path(resolved_path)):
+            if target_path not in match_paths:
+                match_paths.append(target_path)
 
     return {
         "id": path.stem,
@@ -711,7 +831,8 @@ def _parse_desktop_file(path: Path) -> dict[str, Any] | None:
         "execName": exec_name,
         "execPath": resolved_path,
         "icon": fields.get("Icon", "").strip(),
-        "aliases": aliases,
+        "matchPaths": match_paths,
+        "aliases": list(match_paths) if match_paths else [exec_name],
     }
 
 
@@ -743,21 +864,23 @@ def list_desktop_apps(app_dirs: list[str | Path] | None = None) -> list[dict[str
             if parsed is not None:
                 by_desktop_id[entry.stem] = parsed
 
-    by_exec: dict[str, dict[str, Any]] = {}
+    by_target: dict[str, dict[str, Any]] = {}
     for item in by_desktop_id.values():
-        key = item["execName"]
-        existing = by_exec.get(key)
+        key = item["execPath"] or item["execName"]
+        existing = by_target.get(key)
         if existing is None:
-            by_exec[key] = item
+            by_target[key] = item
         else:
-            # Merge aliases and prefer entry with an icon
-            for alias in item["aliases"]:
+            for mpath in item.get("matchPaths") or []:
+                if mpath not in existing["matchPaths"]:
+                    existing["matchPaths"].append(mpath)
+            for alias in item.get("aliases") or []:
                 if alias not in existing["aliases"]:
                     existing["aliases"].append(alias)
             if not existing["icon"] and item["icon"]:
                 existing["icon"] = item["icon"]
 
-    return sorted(by_exec.values(), key=lambda row: row["name"].lower())
+    return sorted(by_target.values(), key=lambda row: row["name"].lower())
 
 
 def clear_excludes() -> dict[str, Any]:

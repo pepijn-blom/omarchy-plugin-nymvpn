@@ -11,7 +11,7 @@
   <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Platform-Omarchy%20Linux-00c2cb.svg?style=flat-square" alt="Platform: Omarchy Linux"></a>
   <a href="https://nym.com/"><img src="https://img.shields.io/badge/VPN-NymVPN%20Core-00ebaa.svg?style=flat-square" alt="NymVPN Core"></a>
   <a href="https://quickshell.outfoxxed.me/"><img src="https://img.shields.io/badge/UI-Quickshell%20%2F%20QML-ff4081.svg?style=flat-square" alt="Quickshell / QML"></a>
-  <a href="tests/"><img src="https://img.shields.io/badge/Tests-116%20Python%20%2B%20Model.js-34d399.svg?style=flat-square" alt="Tests: 116 Python + Model.js"></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-119%20Python%20%2B%20Model.js-34d399.svg?style=flat-square" alt="Tests: 119 Python + Model.js"></a>
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@
 - 🟢 **Live Bar Indicator**: Crisp Nym **N** glyph with animated traffic tracers, stateful color pulsing, and warning badges.
 - ⚡ **Profiles & Inline Routing Mode**: Pick `Fastest`, `Safest`, `Private`, or `Random` — or switch **Fast** (2-hop WireGuard) / **Mixnet** (5-hop Sphinx) inline and automatically mark divergent configs as **Custom**.
 - 📱 **Multi-Screen Slide-Over Interface**: Clean Home overview with non-clipping Route & Allowance summary, sliding horizontally into dedicated full-height views:
-  - **Split Tunneling**: Dedicated subscreen with master toggle, installed desktop app catalog with icons, `[ Direct | Via NymVPN ]` segmented pills, `Apps | Direct | Running` filter tabs, custom binary/path quick-add, and `/usr/bin` wrapper-script alias resolution (e.g., `brave-origin` → `brave`).
+  - **Split Tunneling**: Dedicated subscreen with master toggle, installed desktop app catalog with icons, `[ Direct | Via NymVPN ]` segmented pills, `Apps | Direct | Running` filter tabs, custom executable/process quick-add, and exact `/usr/bin` wrapper-script path resolution (e.g., `/usr/bin/brave-origin` → `/opt/brave-origin-bin/brave`, never shared runtimes or bare basenames).
   - **Mixnet Tuning**: Live expected **Packet rate** & **RTT latency** preview, continuous traffic sending rate (`2 Mbps` / `1 Mbps` / `0.7 Mbps`), background cover traffic multiplier (`Low` / `5x` / `10x` / `20x`), packet mixing delay (`0–200 ms`), and Save / Restore defaults.
   - **Settings & Nested Subscreens**: Grouped Privacy & Tunnel toggles (including daemon `auto-connect`), **Anti-censorship** (dVPN bridge mode `Off | Auto | On`, transport pin `Default | QUIC | TLS | SSH`, and domain fronting), **DNS customization** (default resolvers + Quad9 toggle and custom IPv4/IPv6/DoT/DoH/DoQ/DoH3 servers), **App & wallet proxy** (SOCKS5 + HTTP RPC ports with one-click copy), **Geo-exclusion**, diagnostics, and **Your account** (allowance bar, subscription expiry, on-demand copyable Account/Device IDs, and 2-step Log out).
 - 🌍 **Searchable Gateway Pickers**: Dynamic entry and exit country selection with local caching.
@@ -208,13 +208,13 @@ To install the Polkit rule simultaneously:
 
 ## ⚙️ Split Tunneling (Bypass VPN)
 
-Standard Linux `nym-vpnc` only supports exclusion by active PID. For ephemeral commands (such as `ssh` or `curl`) and desktop launchers that wrap binaries (such as `brave-origin` → `brave`), sockets open before background synchronization runs or run under a child executable name.
+Standard Linux `nym-vpnc` only supports exclusion by active PID. For ephemeral commands (such as `ssh` or `curl`) and desktop launchers that wrap binaries (such as `/usr/bin/brave-origin` → `/opt/brave-origin-bin/brave`), sockets open before background synchronization runs or execute from a resolved app binary path.
 
 This plugin resolves both via the dedicated **Split tunneling** slide-over screen:
-1. **Desktop App Catalog**: Discovers installed `.desktop` applications (`split.py list-apps`), resolves root-owned `/usr/bin` shell wrapper aliases, and shows live bypassed PIDs alongside `[ Direct | Via NymVPN ]` segmented pills.
+1. **Path-Scoped Desktop App Catalog**: Discovers installed `.desktop` applications (`split.py list-apps`), resolves symlinks and root-owned `/usr/bin` shell wrappers to canonical executable paths (skipping shared runtimes such as Electron, Python, or `env` and never matching bare basenames), and shows live bypassed PIDs alongside `[ Direct | Via NymVPN ]` segmented pills.
 2. **Master Toggle**: Enable or pause all bypass rules from Screen 2 (`split.py clear` clears daemon PIDs and removes plugin-managed wrappers while preserving your saved rules).
-3. **Zero-Latency Wrappers**: When you exclude a `/usr/bin` command (e.g. `ssh`), the plugin generates a specialized `# omarchy-nymvpn-bypass` wrapper in `~/.local/bin` calling `/usr/bin/nym-exclude`.
-4. **Custom Processes & Paths**: Search running processes in the **Running** tab or type any executable name or absolute path and press `Enter` to add a custom rule.
+3. **Zero-Latency Wrappers**: When you exclude a `/usr/bin` command (e.g. `ssh` or `/usr/bin/brave-origin`), the plugin generates a specialized `# omarchy-nymvpn-bypass` wrapper in `~/.local/bin` calling `/usr/bin/nym-exclude`.
+4. **Explicit Custom Processes & Paths**: Search running processes in the **Running** tab (path-scoped when an executable path is present) or type any absolute executable path or opt-in bare process name and press `Enter` to add a custom rule.
 
 > [!NOTE]
 > Attaching an already-running process does not retroactively migrate existing open TCP/UDP sockets. Restart the bypassed application or toggle the VPN connection after adding. Webapps launched inside your browser share the browser process.

@@ -90,9 +90,28 @@ class ProcessMatchTests(unittest.TestCase):
         self.assertFalse(nymsplit.process_matches("agy", "firefox", "/usr/lib/firefox/firefox"))
 
     def test_matches_absolute_exe_path(self):
-        self.assertTrue(nymsplit.process_matches("/usr/bin/ssh", "ssh", "/usr/bin/ssh"))
-        self.assertTrue(nymsplit.process_matches("/usr/bin/ssh", "ssh", "/usr/sbin/ssh"))
-        self.assertFalse(nymsplit.process_matches("/usr/bin/ssh", "firefox", "/usr/lib/firefox/firefox"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dir_a = root / "a"
+            dir_b = root / "b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            ssh_a = dir_a / "ssh"
+            ssh_b = dir_b / "ssh"
+            ssh_a.write_text("", encoding="utf-8")
+            ssh_b.write_text("", encoding="utf-8")
+            link_a = root / "ssh-link"
+            link_a.symlink_to(ssh_a)
+
+            self.assertTrue(nymsplit.process_matches(str(ssh_a), "ssh", str(ssh_a)))
+            self.assertTrue(nymsplit.process_matches(str(ssh_a), "ssh", str(ssh_a) + " (deleted)"))
+            self.assertTrue(nymsplit.process_matches(str(link_a), "ssh", str(ssh_a)))
+            self.assertTrue(nymsplit.process_matches(str(ssh_a), "ssh", str(link_a)))
+            # Never fall back to basename or comm for path rules
+            self.assertFalse(nymsplit.process_matches(str(ssh_a), "ssh", str(ssh_b)))
+            self.assertFalse(nymsplit.process_matches(str(ssh_a), "ssh", ""))
+            self.assertFalse(nymsplit.process_matches("/opt/brave-origin-bin/brave", "brave", "/opt/brave-bin/brave"))
+            self.assertFalse(nymsplit.process_matches(str(ssh_a), "firefox", "/usr/lib/firefox/firefox"))
 
 
 class SkipTests(unittest.TestCase):
@@ -541,17 +560,107 @@ class DesktopAppAndClearTests(unittest.TestCase):
         self.assertEqual(apps[1]["name"], "Firefox")
         self.assertEqual(apps[1]["icon"], "firefox")
 
-    def test_wrapper_script_target_alias_resolution(self):
+    def test_wrapper_script_target_path_resolution_is_strictly_scoped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            real_bin = root / "opt" / "brave"
-            real_bin.parent.mkdir()
+            origin_dir = root / "brave-origin-bin"
+            other_dir = root / "brave-bin"
+            origin_dir.mkdir()
+            other_dir.mkdir()
+            real_bin = origin_dir / "brave"
+            other_bin = other_dir / "brave"
             real_bin.write_text("", encoding="utf-8")
+            other_bin.write_text("", encoding="utf-8")
             wrapper = root / "brave-origin"
             wrapper.write_text(f"#!/bin/sh\nexec {real_bin} \"$@\"\n", encoding="utf-8")
             with mock.patch.object(nymsplit, "_is_trusted_small_script", side_effect=lambda p: p == wrapper):
-                aliases = nymsplit._resolve_script_exec_target(wrapper)
-        self.assertEqual(aliases, ["brave"])
+                paths = nymsplit._resolve_script_exec_paths(wrapper)
+                self.assertEqual(paths, [str(real_bin.resolve())])
+                procs = [
+                    {"name": "brave", "pids": [101], "exe": str(real_bin.resolve()), "comm": "brave"},
+                    {"name": "brave", "pids": [202], "exe": str(other_bin.resolve()), "comm": "brave"},
+                ]
+                self.assertEqual(nymsplit.wanted_pids(procs, [str(wrapper)]), {101})
+
+    def test_shared_runtime_wrappers_do_not_expand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            electron_dir = root / "usr" / "lib" / "electron44"
+            electron_dir.mkdir(parents=True)
+            electron_bin = electron_dir / "electron"
+            electron_bin.write_text("", encoding="utf-8")
+            py_dir = root / "usr" / "bin"
+            py_dir.mkdir(parents=True)
+            py_bin = py_dir / "python3"
+            py_bin.write_text("", encoding="utf-8")
+
+            podman_wrap = root / "podman-desktop"
+            podman_wrap.write_text(f"#!/bin/sh\nexec {electron_bin} /usr/lib/podman/app.asar \"$@\"\n", encoding="utf-8")
+            py_wrap = root / "some-py-app"
+            py_wrap.write_text(f"#!/bin/sh\nexec {py_bin} -m app \"$@\"\n", encoding="utf-8")
+            env_wrap = root / "env-app"
+            env_wrap.write_text("#!/bin/sh\nexec env FOO=1 bar \"$@\"\n", encoding="utf-8")
+
+            with mock.patch.object(
+                nymsplit,
+                "_is_trusted_small_script",
+                side_effect=lambda p: p in {podman_wrap, py_wrap, env_wrap},
+            ):
+                self.assertEqual(nymsplit._resolve_script_exec_paths(podman_wrap), [])
+                self.assertEqual(nymsplit._resolve_script_exec_paths(py_wrap), [])
+                self.assertEqual(nymsplit._resolve_script_exec_paths(env_wrap), [])
+                procs = [
+                    {"name": "electron", "pids": [301], "exe": str(electron_bin.resolve()), "comm": "electron"},
+                    {"name": "python3", "pids": [302], "exe": str(py_bin.resolve()), "comm": "python3"},
+                ]
+                self.assertEqual(nymsplit.wanted_pids(procs, [str(podman_wrap), str(py_wrap)]), set())
+
+    def test_scan_proc_separates_same_basename_with_distinct_exe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe1 = root / "opt" / "brave-origin-bin" / "brave"
+            exe2 = root / "opt" / "brave-bin" / "brave"
+            exe1.parent.mkdir(parents=True)
+            exe2.parent.mkdir(parents=True)
+            exe1.write_text("", encoding="utf-8")
+            exe2.write_text("", encoding="utf-8")
+            _write_proc(root, 10, "brave", str(exe1))
+            _write_proc(root, 20, "brave", str(exe2))
+            rows = nymsplit.scan_proc(root)
+        brave_rows = [r for r in rows if r["name"] == "brave"]
+        self.assertEqual(len(brave_rows), 2)
+        by_exe = {r["exe"]: r["pids"] for r in brave_rows}
+        self.assertEqual(by_exe[str(exe1)], [10])
+        self.assertEqual(by_exe[str(exe2)], [20])
+        self.assertEqual(nymsplit.wanted_pids(rows, [str(exe1)]), {10})
+
+    def test_desktop_file_excludes_wmclass_and_bare_target_basenames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "apps"
+            app_dir.mkdir()
+            real_bin = root / "opt" / "brave-origin-bin" / "brave"
+            real_bin.parent.mkdir(parents=True)
+            real_bin.write_text("", encoding="utf-8")
+            wrapper = root / "brave-origin"
+            wrapper.write_text(f"#!/bin/sh\nexec {real_bin} \"$@\"\n", encoding="utf-8")
+            (app_dir / "brave-origin.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Brave Origin\n"
+                f"Exec={wrapper} %U\n"
+                "Icon=brave-origin\n"
+                "StartupWMClass=SharedOtherApp\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(nymsplit, "_is_trusted_small_script", side_effect=lambda p: p == wrapper):
+                apps = nymsplit.list_desktop_apps([app_dir])
+        self.assertEqual(len(apps), 1)
+        expected_paths = [str(wrapper), str(real_bin.resolve())]
+        self.assertEqual(apps[0]["matchPaths"], expected_paths)
+        self.assertEqual(apps[0]["aliases"], expected_paths)
+        self.assertNotIn("brave", apps[0]["aliases"])
+        self.assertNotIn("sharedotherapp", apps[0]["aliases"])
 
     def test_clear_excludes_calls_clear_processes_and_cleans_wrappers(self):
         with tempfile.TemporaryDirectory() as tmp:
