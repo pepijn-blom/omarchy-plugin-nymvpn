@@ -11,6 +11,26 @@ SHIPPED_RULE="$PLUGIN_DIR/polkit/50-nym-vpn.rules"
 PREVIOUS_RULE="$PLUGIN_DIR/polkit/known-previous/50-nym-vpn.rules"
 POLKIT_RULE_FILE="/etc/polkit-1/rules.d/50-nym-vpn.rules"
 PACKAGED_RULE="/usr/share/polkit-1/rules.d/50-nym-vpn.rules"
+POLKIT_ACTION_ID="com.nymvpn.vpnd.unix-access"
+
+polkit_rule_active() {
+  if [[ -f "$PACKAGED_RULE" ]]; then
+    return 0
+  fi
+  if [[ -f "$POLKIT_RULE_FILE" ]]; then
+    return 0
+  fi
+  if command -v pkcheck >/dev/null 2>&1 && \
+     pkcheck --action-id "$POLKIT_ACTION_ID" --process "$$" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+polkit_dir_searchable=true
+if [[ ! -x "$(dirname "$POLKIT_RULE_FILE")" ]]; then
+  polkit_dir_searchable=false
+fi
 
 enable_after=true
 install_polkit=false
@@ -81,6 +101,9 @@ if [[ "$install_polkit" == true ]]; then
     fi
   elif [[ -f "$PACKAGED_RULE" ]]; then
     echo "==> Package-provided Polkit rule detected at $PACKAGED_RULE."
+  elif [[ "$polkit_dir_searchable" == false ]] && polkit_rule_active; then
+    echo "==> Polkit access for $POLKIT_ACTION_ID is already active (skipping sudo)."
+    echo "    (Rule directory is not readable by this user; leaving existing rule untouched.)"
   else
     echo "==> Configuring Polkit rule for NymVPN daemon access (requires sudo)..."
     if command -v sudo >/dev/null 2>&1; then
@@ -134,6 +157,11 @@ if [[ "$enable_after" == true ]] && command -v omarchy-plugin-enable >/dev/null 
   omarchy-plugin-enable "$PLUGIN_ID" --section right || true
 fi
 
+if command -v omarchy-restart-shell >/dev/null 2>&1; then
+  echo "==> Restarting Omarchy shell..."
+  omarchy-restart-shell || echo "WARNING: Could not restart Omarchy shell; run: omarchy restart shell" >&2
+fi
+
 echo ""
 echo "Omarchy NymVPN plugin installed."
 echo ""
@@ -144,11 +172,16 @@ echo "  • Right click toggles the tunnel"
 echo "  • Middle click refreshes status"
 echo ""
 
-if [[ "$install_polkit" == false && ! -f "$POLKIT_RULE_FILE" && ! -f "$PACKAGED_RULE" ]]; then
-  echo "  Note: Polkit rule not installed. To avoid password prompts during daemon queries,"
-  echo "        re-run: ./install --polkit"
-  echo "        or manually copy: sudo install -D -m 0644 $SHIPPED_RULE $POLKIT_RULE_FILE"
-  echo ""
+if [[ "$install_polkit" == false ]]; then
+  if polkit_rule_active; then
+    echo "  • Polkit rule: already configured"
+    echo ""
+  else
+    echo "  Note: Polkit rule not installed. To avoid password prompts during daemon queries,"
+    echo "        re-run: ./install --polkit"
+    echo "        or manually copy: sudo install -D -m 0644 $SHIPPED_RULE $POLKIT_RULE_FILE"
+    echo ""
+  fi
 fi
 
 if ! command -v nym-vpnc >/dev/null 2>&1; then
