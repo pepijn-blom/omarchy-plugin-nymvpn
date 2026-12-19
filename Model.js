@@ -75,6 +75,15 @@ function asBool(value, fallback) {
   return fallback
 }
 
+function parseIpcBool(value) {
+  if (value === true || value === false) return value
+  if (value === 1 || value === 0) return value === 1
+  var s = String(value === undefined || value === null ? "" : value).trim().toLowerCase()
+  if (s === "true" || s === "1" || s === "on" || s === "yes") return true
+  if (s === "false" || s === "0" || s === "off" || s === "no") return false
+  return null
+}
+
 function asNumber(value, fallback) {
   var number = Number(value)
   return isFinite(number) ? number : fallback
@@ -178,6 +187,27 @@ function asProcessNames(value) {
     if (name === "" || seen[name]) continue
     seen[name] = true
     rows.push(name)
+  }
+  return rows
+}
+
+function asSplitRule(value) {
+  var path = asProcessPath(value)
+  if (path === "") return ""
+  var base = _pathBasename(path)
+  if (base === "" || base === "nym-vpnd" || base === "nym-vpnc" || base === "nym-exclude") return ""
+  return path
+}
+
+function asSplitRules(value) {
+  var source = asArray(value)
+  var rows = []
+  var seen = {}
+  for (var i = 0; i < source.length; i++) {
+    var rule = asSplitRule(source[i])
+    if (rule === "" || seen[rule]) continue
+    seen[rule] = true
+    rows.push(rule)
   }
   return rows
 }
@@ -341,7 +371,7 @@ function parseStatus(raw) {
     next.socks5Error = asString(parsed.socks5Error, "")
     next.socks5Connections = Math.max(0, Math.round(asNumber(parsed.socks5Connections, 0)))
     next.splitSupported = asBool(parsed.splitSupported, next.splitSupported)
-    next.splitExclude = asProcessNames(parsed.splitExclude)
+    next.splitExclude = asSplitRules(parsed.splitExclude)
     next.splitAttached = asAttached(parsed.splitAttached)
     return next
   } catch (e) {
@@ -502,7 +532,7 @@ function parseSplitSync(raw) {
     return {
       ok: parsed.ok !== false,
       supported: parsed.supported === true,
-      names: asProcessNames(parsed.names),
+      names: asSplitRules(parsed.names),
       attached: asAttached(parsed.attached)
     }
   } catch (e) {
@@ -689,11 +719,11 @@ function parseDesktopApps(raw) {
       var rawAliases = asProcessNames(row.aliases || [])
       var aliases = []
       for (var a = 0; a < rawAliases.length; a++) {
-        if ((rawAliases[a].charAt(0) === "/" || rawAliases[a] === execName) && aliases.indexOf(rawAliases[a]) < 0) {
+        if (rawAliases[a].charAt(0) === "/" && aliases.indexOf(rawAliases[a]) < 0) {
           aliases.push(rawAliases[a])
         }
       }
-      if (aliases.length === 0) aliases = matchPaths.length > 0 ? matchPaths.slice() : [execName]
+      if (aliases.length === 0) aliases = matchPaths.slice()
 
       rows.push({
         id: asString(row.id, execName),
@@ -726,7 +756,7 @@ function _sectionLetterFor(label) {
 function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrappers) {
   var appRows = Array.isArray(apps) ? apps : []
   var procRows = asRunningProcesses(runningProcesses)
-  var rules = asProcessNames(excludedNames)
+  var rules = asSplitRules(excludedNames)
   var attachedRows = asAttached(attached)
   var wrapperList = asProcessNames(wrappers)
 
@@ -812,10 +842,10 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
     var appExecPath = asProcessPath(app.execPath)
     if (appExecPath !== "" && matchPaths.indexOf(appExecPath) < 0) matchPaths.unshift(appExecPath)
 
-    var toggleKey = appExecPath !== "" ? appExecPath : app.execName
-    var runNeedles = matchPaths.length > 0 ? matchPaths.slice() : [app.execName]
+    var canToggle = appExecPath !== ""
+    var toggleKey = canToggle ? appExecPath : ""
+    var runNeedles = matchPaths.slice()
     var ruleNeedles = matchPaths.slice()
-    if (ruleNeedles.indexOf(app.execName) < 0) ruleNeedles.push(app.execName)
 
     var matchedRule = ""
     for (var n = 0; n < ruleNeedles.length; n++) {
@@ -826,18 +856,19 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
       }
     }
 
-    var runPids = findRunningPids(matchedRule !== "" && matchedRule.charAt(0) !== "/" ? ruleNeedles : runNeedles)
-    var attPids = findAttachedPids(ruleNeedles)
-    var hasWrapper = !!(wrapperSet[app.execName] || (matchedRule !== "" && wrapperSet[matchedRule]))
-    var key = matchedRule !== "" ? matchedRule : toggleKey
+    var runPids = runNeedles.length > 0 ? findRunningPids(runNeedles) : []
+    var attPids = ruleNeedles.length > 0 ? findAttachedPids(ruleNeedles) : []
+    var hasWrapper = matchedRule !== "" && !!(wrapperSet[matchedRule] || wrapperSet[_pathBasename(matchedRule)])
+    var key = matchedRule !== "" ? matchedRule : (canToggle ? toggleKey : ("unresolved:" + app.execName))
 
     items.push({
       key: key,
       toggleKey: toggleKey,
+      canToggle: canToggle,
       label: app.name,
-      subtitle: appExecPath || app.execName,
+      subtitle: canToggle ? appExecPath : "Executable path unresolved",
       icon: app.icon || "",
-      aliases: matchPaths.length > 0 ? matchPaths : [app.execName],
+      aliases: matchPaths.slice(),
       execPath: appExecPath,
       isDesktopApp: true,
       isDirect: matchedRule !== "",
@@ -856,15 +887,15 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
     var rPids = findRunningPids(rNeedles)
     var aPids = findAttachedPids(rNeedles)
     var base = _pathBasename(rule)
-    var isPathRule = rule.charAt(0) === "/"
     items.push({
       key: rule,
       toggleKey: rule,
+      canToggle: true,
       label: rule,
-      subtitle: isPathRule ? "Executable path" : ("All processes named " + rule),
+      subtitle: "Executable path",
       icon: "",
       aliases: [rule],
-      execPath: isPathRule ? rule : "",
+      execPath: rule,
       isDesktopApp: false,
       isDirect: true,
       isRunning: rPids.length > 0,
@@ -879,26 +910,27 @@ function buildSplitCatalog(apps, runningProcesses, excludedNames, attached, wrap
     var proc = procRows[k]
     var pKey = procKey(proc)
     if (claimedProcs[pKey]) continue
-    var matchedProcRule = (proc.exe !== "" && ruleSet[proc.exe])
-      ? proc.exe
-      : (ruleSet[proc.name] ? proc.name : "")
-    var procAtt = (matchedProcRule !== "" && attachedMap[matchedProcRule])
+    var hasExe = proc.exe !== "" && asProcessPath(proc.exe) !== ""
+    var exePath = hasExe ? asProcessPath(proc.exe) : ""
+    var matchedProcRule = (hasExe && ruleSet[exePath]) ? exePath : ""
+    var procAtt = matchedProcRule !== "" && attachedMap[matchedProcRule]
       ? attachedMap[matchedProcRule].slice()
-      : (attachedMap[pKey] ? attachedMap[pKey].slice() : (attachedMap[proc.name] ? attachedMap[proc.name].slice() : []))
+      : []
     items.push({
       key: matchedProcRule !== "" ? matchedProcRule : pKey,
-      toggleKey: pKey,
+      toggleKey: hasExe ? exePath : "",
+      canToggle: hasExe,
       label: proc.name,
-      subtitle: proc.exe || "Running process",
+      subtitle: hasExe ? exePath : "Executable path unresolved",
       icon: "",
-      aliases: proc.exe !== "" ? [proc.exe, proc.name] : [proc.name],
-      execPath: proc.exe || "",
+      aliases: hasExe ? [exePath, proc.name] : [proc.name],
+      execPath: exePath,
       isDesktopApp: false,
       isDirect: matchedProcRule !== "",
       isRunning: proc.pids.length > 0,
       runningPids: proc.pids.slice(),
       attachedPids: procAtt,
-      hasWrapper: !!(wrapperSet[pKey] || wrapperSet[proc.name]),
+      hasWrapper: matchedProcRule !== "" && !!(wrapperSet[matchedProcRule] || wrapperSet[_pathBasename(matchedProcRule)]),
       sectionLetter: _sectionLetterFor(proc.name)
     })
   }
@@ -952,16 +984,15 @@ function filterSplitCatalog(catalog, tab, query) {
 function canQuickAddSplitQuery(query, excludedNames) {
   var raw = String(query || "").trim()
   if (raw === "" || /\s/.test(raw)) return ""
-  var normalized = asProcessName(raw)
-  if (normalized === "") return ""
-  if (normalized === "nym-vpnd" || normalized === "nym-vpnc" || normalized === "nym-exclude") return ""
-  var existing = asProcessNames(excludedNames)
-  if (existing.indexOf(normalized) >= 0) return ""
-  return normalized
+  var rule = asSplitRule(raw)
+  if (rule === "") return ""
+  var existing = asSplitRules(excludedNames)
+  if (existing.indexOf(rule) >= 0) return ""
+  return rule
 }
 
 function splitSummaryText(enabled, excludedNames, attached) {
-  var rules = asProcessNames(excludedNames)
+  var rules = asSplitRules(excludedNames)
   if (enabled === false) {
     return rules.length > 0 ? ("Off · " + rules.length + " saved") : "Off"
   }
@@ -1025,6 +1056,8 @@ if (typeof module !== "undefined") {
     reconcileDesired: reconcileDesired,
     resetLabel: resetLabel,
     asProcessNames: asProcessNames,
+    asSplitRule: asSplitRule,
+    asSplitRules: asSplitRules,
     parseSplitSync: parseSplitSync,
     parseRunningProcesses: parseRunningProcesses,
     processOptions: processOptions,
@@ -1042,6 +1075,7 @@ if (typeof module !== "undefined") {
     canQuickAddSplitQuery: canQuickAddSplitQuery,
     splitSummaryText: splitSummaryText,
     validateDnsInput: validateDnsInput,
-    validatePort: validatePort
+    validatePort: validatePort,
+    parseIpcBool: parseIpcBool
   }
 }

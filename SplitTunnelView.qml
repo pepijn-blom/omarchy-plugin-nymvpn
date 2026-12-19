@@ -91,7 +91,8 @@ Item {
     var wantDirect = dir === undefined ? !item.isDirect : (dir < 0)
     if (wantDirect === item.isDirect) return
     if (wantDirect) {
-      root.addRuleRequested(item.toggleKey || item.key)
+      if (item.canToggle === false || !item.toggleKey || String(item.toggleKey).charAt(0) !== "/") return
+      root.addRuleRequested(item.toggleKey)
     } else {
       root.removeRuleRequested(item.key)
     }
@@ -121,6 +122,9 @@ Item {
       if (item.hasWrapper) return "Bypass wrapper active"
       if (item.isRunning) return "Attaching…"
       return "Direct rule saved"
+    }
+    if (item.canToggle === false) {
+      return "Executable path unresolved"
     }
     if (item.isRunning && item.runningPids) {
       return "Running (" + item.runningPids.length + ")"
@@ -222,7 +226,7 @@ Item {
           Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: "Linux notes: app toggles match only that app's exact executable path (never unrelated apps sharing a basename or runtime like Electron or Python). Typing a bare process name adds an explicit name-wide rule. Already-open sockets keep their old route until restart, and webapps share their browser's process."
+            text: "Linux notes: split-tunnel rules accept only full executable paths (/…) so unrelated apps sharing a basename or runtime (such as Electron or Python) are never bypassed. Already-open sockets keep their old route until restart, and webapps share their browser's process."
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -317,7 +321,7 @@ Item {
       TextField {
         id: searchField
         Layout.fillWidth: true
-        placeholderText: "Search apps or enter binary / path ( / )"
+        placeholderText: "Search apps or enter executable path ( / )"
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         foreground: root.foreground
@@ -379,7 +383,7 @@ Item {
           Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: (root.quickAddRule.charAt(0) === "/" ? "Exclude executable \"" : "Exclude all processes named \"") + root.quickAddRule + "\""
+            text: "Exclude executable \"" + root.quickAddRule + "\""
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -469,7 +473,8 @@ Item {
                 id: itemMouse
                 anchors.fill: parent
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+                enabled: entryDelegate.itemData !== null && (entryDelegate.itemData.isDirect || entryDelegate.itemData.canToggle !== false)
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onEntered: root.cursorIndex = index
                 onClicked: if (entryDelegate.itemData) root.toggleRowItem(entryDelegate.itemData)
               }
@@ -553,6 +558,7 @@ Item {
                 Rectangle {
                   id: pillBox
                   readonly property bool isDirect: entryDelegate.itemData ? entryDelegate.itemData.isDirect : false
+                  readonly property bool canEnableDirect: entryDelegate.itemData ? entryDelegate.itemData.canToggle !== false : false
                   Layout.alignment: Qt.AlignVCenter
                   implicitWidth: pillRow.implicitWidth + Style.space(4)
                   implicitHeight: Style.space(26)
@@ -570,6 +576,7 @@ Item {
                       width: directLbl.implicitWidth + Style.space(12)
                       height: Style.space(22)
                       radius: pillBox.radius > 0 ? Math.max(2, pillBox.radius - 2) : 0
+                      opacity: (pillBox.isDirect || pillBox.canEnableDirect) ? 1.0 : 0.35
                       color: pillBox.isDirect
                         ? Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.24)
                         : "transparent"
@@ -589,7 +596,8 @@ Item {
 
                       MouseArea {
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                        enabled: pillBox.isDirect || pillBox.canEnableDirect
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: function(mouse) {
                           mouse.accepted = true
                           if (entryDelegate.itemData) root.toggleRowItem(entryDelegate.itemData, -1)

@@ -201,13 +201,28 @@ function testParseSplitSync() {
   const parsed = Model.parseSplitSync(JSON.stringify({
     ok: true,
     supported: true,
-    names: ["agy", "agy", "bad/name"],
-    attached: [{ name: "agy", pids: [42, 43] }, { name: "x", pids: "nope" }, null]
+    names: ["agy", "/usr/bin/ssh", "/usr/bin/ssh", "bad/name", "/usr/bin/nym-vpnd"],
+    attached: [{ name: "/usr/bin/ssh", pids: [42, 43] }, { name: "x", pids: "nope" }, null]
   }))
   assert.strictEqual(parsed.ok, true)
   assert.strictEqual(parsed.supported, true)
-  assert.deepStrictEqual(parsed.names, ["agy"])
-  assert.deepStrictEqual(parsed.attached, [{ name: "agy", pids: [42, 43] }])
+  assert.deepStrictEqual(parsed.names, ["/usr/bin/ssh"])
+  assert.deepStrictEqual(parsed.attached, [{ name: "/usr/bin/ssh", pids: [42, 43] }])
+}
+
+function testSplitRulesPathOnly() {
+  assert.strictEqual(Model.asSplitRule("ssh"), "")
+  assert.strictEqual(Model.asSplitRule("netbird"), "")
+  assert.strictEqual(Model.asSplitRule("/"), "")
+  assert.strictEqual(Model.asSplitRule("/usr/bin/../bin/ssh"), "")
+  assert.strictEqual(Model.asSplitRule("/usr/bin/nym-vpnd"), "")
+  assert.strictEqual(Model.asSplitRule("/usr/bin/nym-vpnc"), "")
+  assert.strictEqual(Model.asSplitRule("/usr/bin/nym-exclude"), "")
+  assert.strictEqual(Model.asSplitRule("/usr/bin/ssh"), "/usr/bin/ssh")
+  assert.deepStrictEqual(
+    Model.asSplitRules(["ssh", "netbird", "/usr/bin/ssh", "/usr/bin/ssh", "/usr/bin/curl"]),
+    ["/usr/bin/ssh", "/usr/bin/curl"]
+  )
 }
 
 function testParseSplitSyncJunk() {
@@ -366,49 +381,84 @@ function testSplitCatalogAndFiltering() {
         icon: "firefox",
         matchPaths: ["/usr/bin/firefox"],
         aliases: ["/usr/bin/firefox"]
+      },
+      {
+        id: "unresolved",
+        name: "Unresolved App",
+        execName: "mystery",
+        execPath: "",
+        icon: "",
+        matchPaths: [],
+        aliases: ["mystery"]
       }
     ]
   }))
   assert.deepStrictEqual(apps[0].aliases, ["/usr/bin/brave-origin", "/opt/brave-origin-bin/brave"])
+  const unresolvedApp = apps.find(a => a.execName === "mystery")
+  assert.ok(unresolvedApp)
+  assert.deepStrictEqual(unresolvedApp.aliases, [])
 
   const running = [
     { name: "brave", pids: [101, 102], exe: "/opt/brave-origin-bin/brave" },
     { name: "brave", pids: [202], exe: "/opt/brave-bin/brave" },
-    { name: "ssh", pids: [55], exe: "/usr/bin/ssh" }
+    { name: "ssh", pids: [55], exe: "/usr/bin/ssh" },
+    { name: "mystery", pids: [77], exe: "" },
+    { name: "firefox", pids: [88], exe: "/opt/other/firefox" }
   ]
   const catalog = Model.buildSplitCatalog(
     apps,
     running,
-    ["/usr/bin/brave-origin", "ssh"],
+    ["/usr/bin/brave-origin", "ssh", "firefox", "mystery"],
     [{ name: "/usr/bin/brave-origin", pids: [101, 102] }],
     ["brave-origin", "ssh"]
   )
   const braveRow = catalog.find(x => x.toggleKey === "/usr/bin/brave-origin")
   assert.ok(braveRow)
   assert.strictEqual(braveRow.isDirect, true)
+  assert.strictEqual(braveRow.canToggle, true)
   assert.strictEqual(braveRow.hasWrapper, true)
   assert.deepStrictEqual(braveRow.runningPids, [101, 102])
   // Other binary with same basename 'brave' stays separate and NOT bypassed!
   const otherBrave = catalog.find(x => x.execPath === "/opt/brave-bin/brave")
   assert.ok(otherBrave && !otherBrave.isDesktopApp && !otherBrave.isDirect)
   assert.strictEqual(otherBrave.toggleKey, "/opt/brave-bin/brave")
+  assert.strictEqual(otherBrave.canToggle, true)
   assert.deepStrictEqual(otherBrave.runningPids, [202])
-  // Custom opt-in bare rule 'ssh' remains explicitly labeled
-  const sshRow = catalog.find(x => x.key === "ssh")
-  assert.ok(sshRow && sshRow.isDirect && sshRow.hasWrapper)
-  assert.strictEqual(sshRow.subtitle, "All processes named ssh")
+  // Bare-name rules ('ssh', 'firefox', 'mystery') are completely dropped!
+  assert.strictEqual(catalog.find(x => x.key === "ssh"), undefined)
+  assert.strictEqual(catalog.find(x => x.key === "firefox"), undefined)
+  assert.strictEqual(catalog.find(x => x.key === "mystery" && x.isDirect), undefined)
+  const firefoxRow = catalog.find(x => x.toggleKey === "/usr/bin/firefox")
+  assert.ok(firefoxRow && !firefoxRow.isDirect)
+  assert.deepStrictEqual(firefoxRow.runningPids, [])
+  // Unresolved desktop app cannot be toggled to create a bare-name rule
+  const unresolvedRow = catalog.find(x => x.label === "Unresolved App")
+  assert.ok(unresolvedRow)
+  assert.strictEqual(unresolvedRow.isDirect, false)
+  assert.strictEqual(unresolvedRow.canToggle, false)
+  assert.strictEqual(unresolvedRow.toggleKey, "")
+  assert.strictEqual(unresolvedRow.subtitle, "Executable path unresolved")
+  assert.deepStrictEqual(unresolvedRow.runningPids, [])
+  // Unresolved running process cannot be toggled to create a bare-name rule
+  const mysteryProc = catalog.find(x => !x.isDesktopApp && x.label === "mystery")
+  assert.ok(mysteryProc)
+  assert.strictEqual(mysteryProc.canToggle, false)
+  assert.strictEqual(mysteryProc.toggleKey, "")
+  assert.strictEqual(mysteryProc.isDirect, false)
+  assert.strictEqual(mysteryProc.subtitle, "Executable path unresolved")
 
   const appsTab = Model.filterSplitCatalog(catalog, "apps", "")
   assert.strictEqual(appsTab[0].isDirect, true)
   const directTab = Model.filterSplitCatalog(catalog, "direct", "")
-  assert.strictEqual(directTab.length, 2)
+  assert.strictEqual(directTab.length, 1)
   const runningTab = Model.filterSplitCatalog(catalog, "running", "ssh")
   assert.strictEqual(runningTab.length, 1)
 
-  assert.strictEqual(Model.canQuickAddSplitQuery("curl", ["ssh"]), "curl")
-  assert.strictEqual(Model.canQuickAddSplitQuery("ssh", ["ssh"]), "")
-  assert.strictEqual(Model.canQuickAddSplitQuery("nym-vpnd", []), "")
-  assert.strictEqual(Model.splitSummaryText(false, ["ssh", "netbird"], []), "Off · 2 saved")
+  assert.strictEqual(Model.canQuickAddSplitQuery("/usr/bin/curl", ["/usr/bin/ssh"]), "/usr/bin/curl")
+  assert.strictEqual(Model.canQuickAddSplitQuery("curl", []), "")
+  assert.strictEqual(Model.canQuickAddSplitQuery("/usr/bin/ssh", ["/usr/bin/ssh"]), "")
+  assert.strictEqual(Model.canQuickAddSplitQuery("/usr/bin/nym-vpnd", []), "")
+  assert.strictEqual(Model.splitSummaryText(false, ["ssh", "/usr/bin/netbird"], []), "Off · 1 saved")
   assert.strictEqual(Model.splitSummaryText(true, ["/usr/bin/brave-origin"], [{ name: "/usr/bin/brave-origin", pids: [1, 2] }]), "1 Direct · 2 bypassed")
 }
 
@@ -421,6 +471,26 @@ function testValidators() {
   assert.strictEqual(Model.validatePort("0"), 0)
   assert.strictEqual(Model.validatePort("70000"), 0)
   assert.strictEqual(Model.validatePort("abc"), 0)
+}
+
+function testParseIpcBool() {
+  assert.strictEqual(Model.parseIpcBool(true), true)
+  assert.strictEqual(Model.parseIpcBool(false), false)
+  assert.strictEqual(Model.parseIpcBool(1), true)
+  assert.strictEqual(Model.parseIpcBool(0), false)
+  assert.strictEqual(Model.parseIpcBool("true"), true)
+  assert.strictEqual(Model.parseIpcBool("false"), false)
+  assert.strictEqual(Model.parseIpcBool("FALSE"), false)
+  assert.strictEqual(Model.parseIpcBool("on"), true)
+  assert.strictEqual(Model.parseIpcBool("off"), false)
+  assert.strictEqual(Model.parseIpcBool("yes"), true)
+  assert.strictEqual(Model.parseIpcBool("no"), false)
+  assert.strictEqual(Model.parseIpcBool("1"), true)
+  assert.strictEqual(Model.parseIpcBool("0"), false)
+  assert.strictEqual(Model.parseIpcBool(""), null)
+  assert.strictEqual(Model.parseIpcBool("maybe"), null)
+  assert.strictEqual(Model.parseIpcBool(null), null)
+  assert.strictEqual(Model.parseIpcBool(undefined), null)
 }
 
 function testGatewaySelectorAndLocationOptions() {
@@ -487,6 +557,7 @@ testProcessNamesAcceptsString()
 testProcessNamesSurvivesJson()
 testProcessNamesAcceptsAbsolutePaths()
 testParseSplitSync()
+testSplitRulesPathOnly()
 testParseSplitSyncJunk()
 testParseRunningProcesses()
 testProcessOptions()
@@ -498,5 +569,6 @@ testMixnetHelpers()
 testFormatRouteAndDate()
 testSplitCatalogAndFiltering()
 testValidators()
+testParseIpcBool()
 testGatewaySelectorAndLocationOptions()
 console.log("ok")

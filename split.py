@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Exclude named processes from the NymVPN tunnel on Linux.
+"""Exclude processes by canonical executable path from the NymVPN tunnel on Linux.
 
-Linux nym-vpnd only accepts PIDs. This helper scans /proc, matches comm or
-executable basename against a saved name list, and calls nym-vpnc
-split-tunnel add-process / remove-process.
+Linux nym-vpnd only accepts PIDs. This helper scans /proc, matches each
+process's resolved executable path against saved absolute-path rules (bare
+process names are rejected), and calls nym-vpnc split-tunnel add-process /
+remove-process.
 """
 
 from __future__ import annotations
@@ -184,6 +185,27 @@ def normalize_names(values: Any) -> list[str]:
     return rows
 
 
+def normalize_rule(value: Any) -> str:
+    norm = normalize_name(value)
+    if not norm or not norm.startswith("/"):
+        return ""
+    if is_skipped_name(Path(norm).name):
+        return ""
+    return norm
+
+
+def normalize_rules(values: Any) -> list[str]:
+    seen: set[str] = set()
+    rows: list[str] = []
+    for value in values or []:
+        rule = normalize_rule(value)
+        if not rule or rule in seen:
+            continue
+        seen.add(rule)
+        rows.append(rule)
+    return rows
+
+
 def is_kernel_thread(comm: str) -> bool:
     text = str(comm or "").strip()
     return text.startswith("[") and text.endswith("]")
@@ -203,25 +225,19 @@ def _is_shared_runtime(path: Path) -> bool:
 
 
 def process_matches(needle: str, comm: str, exe: str) -> bool:
-    name = normalize_name(needle)
+    name = normalize_rule(needle)
     if not name:
         return False
-    if name.startswith("/"):
-        exe_s = str(exe or "").strip()
-        if not exe_s:
-            return False
-        exe_clean = exe_s[:-10] if exe_s.endswith(" (deleted)") else exe_s
-        if exe_s == name or exe_clean == name:
-            return True
-        try:
-            return Path(exe_clean).resolve() == Path(name).resolve()
-        except OSError:
-            return False
-    comm_n = normalize_name(str(comm or "").strip())
-    exe_n = normalize_name(Path(str(exe or "")).name)
-    if name == comm_n or name == exe_n:
+    exe_s = str(exe or "").strip()
+    if not exe_s:
+        return False
+    exe_clean = exe_s[:-10] if exe_s.endswith(" (deleted)") else exe_s
+    if exe_s == name or exe_clean == name:
         return True
-    return False
+    try:
+        return Path(exe_clean).resolve() == Path(name).resolve()
+    except OSError:
+        return False
 
 
 def _is_trusted_small_script(path: Path) -> bool:
@@ -323,35 +339,21 @@ def _resolve_script_exec_paths(binary_path: Path, max_depth: int = 3) -> list[st
 
 
 def _rule_needles(rule: str) -> list[str]:
-    norm = normalize_name(rule)
+    norm = normalize_rule(rule)
     if not norm:
         return []
     needles = [norm]
-    cand: Path | None = Path(norm) if norm.startswith("/") else None
-    if cand is None:
-        for root in DEFAULT_BINDIRS:
-            p = Path(root) / norm
-            if p.exists():
-                cand = p
-                break
-    if cand is not None:
-        for target_path in _resolve_script_exec_paths(cand):
-            if target_path not in needles:
-                needles.append(target_path)
+    for target_path in _resolve_script_exec_paths(Path(norm)):
+        if target_path not in needles:
+            needles.append(target_path)
     return needles
 
 
 def _proc_matches(proc: dict[str, Any], name: str) -> bool:
     comm = str(proc.get("comm") or "")
-    proc_name = str(proc.get("name") or "")
     exe = str(proc.get("exe") or "")
     for needle in _rule_needles(name):
-        if needle.startswith("/"):
-            if process_matches(needle, comm, exe):
-                return True
-        elif process_matches(needle, comm, exe) or (
-            proc_name and proc_name != comm and process_matches(needle, proc_name, exe)
-        ):
+        if process_matches(needle, comm, exe):
             return True
     return False
 
@@ -363,9 +365,41 @@ def _read_comm(proc_dir: Path) -> str:
         return ""
 
 
-def _read_exe(proc_dir: Path) -> str:
+def _read_root_cmdline_exe(proc_dir: Path, comm: str) -> str:
+    """Resolve canonical exe from cmdline[0] for root-owned processes whose /proc/<pid>/exe is unreadable."""
+    comm_l = str(comm or "").strip().lower()
+    if not comm_l:
+        return ""
+    try:
+        if proc_dir.stat().st_uid != 0:
+            return ""
+        raw = (proc_dir / "cmdline").read_bytes()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    argv0 = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+    norm = normalize_name(argv0)
+    if not norm or not norm.startswith("/"):
+        return ""
+    cand = Path(norm)
+    try:
+        resolved = cand.resolve()
+        info = resolved.stat()
+    except OSError:
+        return ""
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or (info.st_mode & 0o022):
+        return ""
+    if comm_l not in {cand.name[:15].lower(), resolved.name[:15].lower()}:
+        return ""
+    return str(resolved)
+
+
+def _read_exe(proc_dir: Path, comm: str = "") -> str:
     try:
         return str((proc_dir / "exe").readlink())
+    except PermissionError:
+        return _read_root_cmdline_exe(proc_dir, comm)
     except OSError:
         return ""
 
@@ -387,7 +421,7 @@ def scan_proc(proc_root: str | Path | None = None) -> list[dict[str, Any]]:
         comm = _read_comm(entry)
         if not comm or is_kernel_thread(comm) or is_skipped_name(comm):
             continue
-        exe = _read_exe(entry)
+        exe = _read_exe(entry, comm)
         exe_base = Path(exe).name if exe else ""
         if is_skipped_name(exe_base):
             continue
@@ -434,7 +468,7 @@ def parse_excluded_processes(raw: str) -> list[int]:
 
 def wanted_pids(processes: list[dict[str, Any]], names: list[str]) -> set[int]:
     wanted: set[int] = set()
-    needles = normalize_names(names)
+    needles = normalize_rules(names)
     for proc in processes or []:
         for name in needles:
             if _proc_matches(proc, name):
@@ -447,17 +481,22 @@ def sync_delta(
     processes: list[dict[str, Any]],
     names: list[str],
     excluded: list[int],
+    managed: set[int] | list[int] | None = None,
 ) -> tuple[list[int], list[int]]:
     wanted = wanted_pids(processes, names)
     excluded_set = {int(pid) for pid in excluded or []}
     add = sorted(wanted - excluded_set)
-    remove = sorted(excluded_set - wanted)
+    if managed is None:
+        remove = sorted(excluded_set - wanted)
+    else:
+        managed_set = {int(pid) for pid in managed}
+        remove = sorted((excluded_set & managed_set) - wanted)
     return add, remove
 
 
 def attached_for(processes: list[dict[str, Any]], names: list[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for name in normalize_names(names):
+    for name in normalize_rules(names):
         pids: list[int] = []
         for proc in processes or []:
             if _proc_matches(proc, name):
@@ -578,11 +617,100 @@ def is_our_wrapper(path: Path) -> bool:
     return WRAPPER_MARKER in text.splitlines()[:4]
 
 
-def _open_exclusive(tmp: Path) -> int | None:
+def default_state_path() -> Path:
+    override = os.environ.get("OMARCHY_NYMVPN_CACHE")
+    if override:
+        return Path(override) / "split-managed.json"
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base) if base else Path.home() / ".cache"
+    return root / "omarchy-nymvpn" / "split-managed.json"
+
+
+def _read_proc_starttime(proc_dir: Path) -> str:
+    try:
+        text = (proc_dir / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    rparen = text.rfind(")")
+    if rparen < 0:
+        return ""
+    rest = text[rparen + 1 :].split()
+    if len(rest) > 19 and rest[19].isdigit():
+        return rest[19]
+    return ""
+
+
+def _load_managed_pids(state_path: Path) -> dict[int, str]:
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    pids_obj = raw.get("pids")
+    out: dict[int, str] = {}
+    if isinstance(pids_obj, dict):
+        for k, v in pids_obj.items():
+            try:
+                pid = int(k)
+            except (ValueError, TypeError):
+                continue
+            if pid <= 0:
+                continue
+            st = str(v or "").strip()
+            out[pid] = st if st.isdigit() else ""
+    elif isinstance(pids_obj, list):
+        for item in pids_obj:
+            try:
+                pid = int(item)
+            except (ValueError, TypeError):
+                continue
+            if pid > 0:
+                out[pid] = ""
+    return out
+
+
+def _save_managed_pids(state_path: Path, managed: dict[int, str]) -> None:
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    tmp = state_path.with_name(state_path.name + ".tmp")
+    fd = _open_exclusive(tmp, mode=0o600)
+    if fd is None:
+        return
+    payload = json.dumps({"pids": {str(pid): st for pid, st in sorted(managed.items())}}).encode("utf-8")
+    try:
+        os.write(fd, payload)
+    except OSError:
+        return
+    finally:
+        os.close(fd)
+    try:
+        tmp.chmod(0o600)
+        os.replace(tmp, state_path)
+    except OSError:
+        return
+
+
+def _active_managed_set(managed: dict[int, str], excluded_set: set[int], proc_root: Path) -> set[int]:
+    active: set[int] = set()
+    for pid, saved_start in managed.items():
+        if pid not in excluded_set:
+            continue
+        if saved_start:
+            live_start = _read_proc_starttime(proc_root / str(pid))
+            if live_start and live_start != saved_start:
+                continue
+        active.add(pid)
+    return active
+
+
+def _open_exclusive(tmp: Path, mode: int = 0o755) -> int | None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     for _ in range(2):
         try:
-            return os.open(tmp, flags, 0o755)
+            return os.open(tmp, flags, mode)
         except OSError:
             try:
                 if tmp.is_symlink() or (tmp.exists() and not tmp.is_dir()):
@@ -644,7 +772,7 @@ def sync_wrappers(
     exclude = str(exclude_bin) if exclude_bin else trusted_nym_exclude()
     wanted: dict[str, str] = {}
     if exclude:
-        for name in normalize_names(names):
+        for name in normalize_rules(names):
             dest_name = wrapper_name(name)
             real = real_binary(name, bindir=bindir)
             if not dest_name or not real or Path(real).name != dest_name:
@@ -674,8 +802,9 @@ def sync_wrappers(
 def sync_excludes(
     names: list[str],
     proc_root: str | Path | None = None,
+    state_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    clean = normalize_names(names)
+    clean = normalize_rules(names)
     code, out, err = run_vpnc(["split-tunnel", "get"])
     combined = _combined(out, err)
     if code == 127:
@@ -696,19 +825,37 @@ def sync_excludes(
             "attached": [],
             "error": "Could not query split-tunnel",
         }
+    root = Path(proc_root or "/proc")
+    s_path = Path(state_path) if state_path else default_state_path()
     processes = scan_proc(proc_root)
     _ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
     excluded = parse_excluded_processes(_combined(ex_out, ex_err))
-    add, remove = sync_delta(processes, clean, excluded)
+    excluded_set = {int(pid) for pid in excluded}
+    managed_map = _load_managed_pids(s_path)
+    active_managed = _active_managed_set(managed_map, excluded_set, root)
+    add, remove = sync_delta(processes, clean, excluded, managed=active_managed)
     errors: list[str] = []
+    added_ok: set[int] = set()
+    removed_ok: set[int] = set()
     for pid in add:
         code, _out, err = run_vpnc(["split-tunnel", "add-process", str(pid)])
-        if code != 0:
+        if code == 0:
+            added_ok.add(pid)
+        else:
             errors.append(f"add-process {pid}: {(err or '').strip() or 'failed'}")
     for pid in remove:
         code, _out, err = run_vpnc(["split-tunnel", "remove-process", str(pid)])
-        if code != 0:
+        if code == 0:
+            removed_ok.add(pid)
+        else:
             errors.append(f"remove-process {pid}: {(err or '').strip() or 'failed'}")
+    wanted = wanted_pids(processes, clean)
+    next_pids = (wanted & (excluded_set | added_ok)) | ((active_managed - removed_ok) & excluded_set)
+    next_managed = {
+        pid: (managed_map.get(pid) or _read_proc_starttime(root / str(pid)))
+        for pid in sorted(next_pids)
+    }
+    _save_managed_pids(s_path, next_managed)
     if errors:
         return {
             "ok": False,
@@ -832,7 +979,7 @@ def _parse_desktop_file(path: Path) -> dict[str, Any] | None:
         "execPath": resolved_path,
         "icon": fields.get("Icon", "").strip(),
         "matchPaths": match_paths,
-        "aliases": list(match_paths) if match_paths else [exec_name],
+        "aliases": list(match_paths),
     }
 
 
@@ -883,7 +1030,8 @@ def list_desktop_apps(app_dirs: list[str | Path] | None = None) -> list[dict[str
     return sorted(by_target.values(), key=lambda row: row["name"].lower())
 
 
-def clear_excludes() -> dict[str, Any]:
+def clear_excludes(state_path: str | Path | None = None) -> dict[str, Any]:
+    s_path = Path(state_path) if state_path else default_state_path()
     code, out, err = run_vpnc(["split-tunnel", "get"])
     combined = _combined(out, err)
     if code == 127:
@@ -921,6 +1069,7 @@ def clear_excludes() -> dict[str, Any]:
                 "wrappers": sync_wrappers([]),
                 "error": "; ".join(errors) or (c_err or "").strip(),
             }
+    _save_managed_pids(s_path, {})
     return {
         "ok": True,
         "supported": True,

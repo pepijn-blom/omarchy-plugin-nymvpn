@@ -214,7 +214,7 @@ This plugin resolves both via the dedicated **Split tunneling** slide-over scree
 1. **Path-Scoped Desktop App Catalog**: Discovers installed `.desktop` applications (`split.py list-apps`), resolves symlinks and root-owned `/usr/bin` shell wrappers to canonical executable paths (skipping shared runtimes such as Electron, Python, or `env` and never matching bare basenames), and shows live bypassed PIDs alongside `[ Direct | Via NymVPN ]` segmented pills.
 2. **Master Toggle**: Enable or pause all bypass rules from Screen 2 (`split.py clear` clears daemon PIDs and removes plugin-managed wrappers while preserving your saved rules).
 3. **Zero-Latency Wrappers**: When you exclude a `/usr/bin` command (e.g. `ssh` or `/usr/bin/brave-origin`), the plugin generates a specialized `# omarchy-nymvpn-bypass` wrapper in `~/.local/bin` calling `/usr/bin/nym-exclude`.
-4. **Explicit Custom Processes & Paths**: Search running processes in the **Running** tab (path-scoped when an executable path is present) or type any absolute executable path or opt-in bare process name and press `Enter` to add a custom rule.
+4. **Explicit Executable Paths**: Search running processes in the **Running** tab (only entries with a resolved executable path can be toggled) or type any absolute executable path (`/…`) and press `Enter` to add a custom rule. Bare process names are rejected.
 
 > [!NOTE]
 > Attaching an already-running process does not retroactively migrate existing open TCP/UDP sockets. Restart the bypassed application or toggle the VPN connection after adding. Webapps launched inside your browser share the browser process.
@@ -225,7 +225,7 @@ This plugin resolves both via the dedicated **Split tunneling** slide-over scree
 
 - **Redacted Snapshots & On-Demand Account IDs**: `status.py` redacts account addresses (`n1...`) from polled snapshots and never persists them in plugin settings. Public Account and Device IDs are queried on demand only while the **Your account** screen is open and cleared when leaving that screen, closing the panel, or signing out.
 - **Zero-Telemetry Default**: Sentry crash reporting and anonymous network statistics default to **off**. Toggling them synchronizes directly with `nym-vpnc sentry` and `nym-vpnc network-stats`.
-- **Protected Recovery Phrase Ingestion**: `login.py` receives the recovery phrase on stdin and never from argv or the environment. It is written only into a `StoreAccount` request on the `nym-vpnd` unix socket. The phrase is not placed in a process argument, so it is not visible in `/proc/<pid>/cmdline`. Daemon error text is discarded; the panel only hears a fixed success or failure line. Plugin settings do not store the phrase.
+- **Protected Recovery Phrase Ingestion**: `login.py` receives the recovery phrase on stdin and never from argv or the environment. It is written only into a `StoreAccount` request on the `nym-vpnd` unix socket. The phrase is not placed in a process argument, so it is not visible in `/proc/<pid>/cmdline`. Structured error kinds and sanitized details are returned so failures are actionable, while the recovery phrase (including any 3 consecutive words from it) and account addresses (`n1…`) are stripped from error text. Plugin settings do not store the phrase.
 - **Local Persistence Boundary**: The daemon manages credentials securely in its own keystore; this plugin retains zero credentials.
 
 ---

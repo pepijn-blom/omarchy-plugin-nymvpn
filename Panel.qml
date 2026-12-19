@@ -158,7 +158,7 @@ Panel {
       if (prop === "id") continue
       entry[prop] = settings[prop]
     }
-    entry.splitExclude = Model.asProcessNames(settings ? settings.splitExclude : []).slice()
+    entry.splitExclude = Model.asSplitRules(settings ? settings.splitExclude : []).slice()
     if (overrides) {
       for (var key in overrides) {
         if (key === "id") continue
@@ -166,7 +166,7 @@ Panel {
       }
     }
     if (overrides && overrides.splitExclude !== undefined)
-      entry.splitExclude = Model.asProcessNames(overrides.splitExclude).slice()
+      entry.splitExclude = Model.asSplitRules(overrides.splitExclude).slice()
     return entry
   }
 
@@ -288,7 +288,7 @@ Panel {
   }
 
   function persistSplitExclude(names) {
-    var next = Model.asProcessNames(names)
+    var next = Model.asSplitRules(names)
     if (settings) settings.splitExclude = next
     if (root.settings) root.settings.splitExclude = next
     nym.setSplitExclude(next)
@@ -297,14 +297,16 @@ Panel {
   }
 
   function addSplitName(name) {
-    var next = Model.asProcessNames(root.splitNames.concat([name]))
+    var rule = Model.asSplitRule(name)
+    if (rule === "") return
+    var next = Model.asSplitRules(root.splitNames.concat([rule]))
     persistSplitExclude(next)
     if (nym.splitEnabled) nym.syncSplit(next)
     nym.listRunning()
   }
 
   function removeSplitName(name) {
-    var key = Model.asProcessNames([name])[0] || ""
+    var key = Model.asSplitRule(name)
     var next = []
     var current = root.splitNames
     for (var i = 0; i < current.length; i++) {
@@ -315,7 +317,8 @@ Panel {
   }
 
   function setSplitEnabledState(enabled) {
-    var on = enabled !== false
+    var parsed = Model.parseIpcBool(enabled)
+    var on = parsed !== null ? parsed : (enabled !== false)
     persistSetting("splitEnabled", on)
     nym.setSplitEnabled(on)
   }
@@ -501,34 +504,46 @@ Panel {
       return "ok"
     }
     function status(): string { return nym.statusText }
-    function setIpv6(enabled: bool): string {
-      nym.setIpv6(enabled)
-      root.persistSetting("ipv6", enabled)
+    function setIpv6(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setIpv6(on)
+      root.persistSetting("ipv6", on)
       return "ok"
     }
-    function setTwoHop(enabled: bool): string {
-      nym.setTwoHop(enabled)
-      root.persistSetting("twoHop", enabled)
+    function setTwoHop(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setTwoHop(on)
+      root.persistSetting("twoHop", on)
       return "ok"
     }
-    function setAdBlock(enabled: bool): string {
-      nym.setAdBlock(enabled)
-      root.persistSetting("adBlock", enabled)
+    function setAdBlock(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setAdBlock(on)
+      root.persistSetting("adBlock", on)
       return "ok"
     }
-    function setLanAllow(enabled: bool): string {
-      nym.setLanAllow(enabled)
-      root.persistSetting("lanAllow", enabled)
+    function setLanAllow(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setLanAllow(on)
+      root.persistSetting("lanAllow", on)
       return "ok"
     }
-    function setGatewayIndependence(enabled: bool): string {
-      nym.setGatewayIndependence(enabled)
-      root.persistSetting("gatewayIndependence", enabled)
+    function setGatewayIndependence(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setGatewayIndependence(on)
+      root.persistSetting("gatewayIndependence", on)
       return "ok"
     }
-    function setCircumvention(enabled: bool): string {
-      nym.setCircumvention(enabled)
-      root.persistSetting("circumvention", enabled)
+    function setCircumvention(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setCircumvention(on)
+      root.persistSetting("circumvention", on)
       return "ok"
     }
     function setBridgeMode(mode: string): string {
@@ -546,14 +561,18 @@ Panel {
       root.persistSetting("frontingMode", nym.frontingMode)
       return "ok"
     }
-    function setResidentialExit(enabled: bool): string {
-      nym.setResidentialExit(enabled)
-      root.persistSetting("residentialExit", enabled)
+    function setResidentialExit(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setResidentialExit(on)
+      root.persistSetting("residentialExit", on)
       return "ok"
     }
-    function setCustomDns(enabled: bool): string {
-      nym.setCustomDns(enabled)
-      root.persistSetting("customDns", enabled)
+    function setCustomDns(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setCustomDns(on)
+      root.persistSetting("customDns", on)
       return "ok"
     }
     function setProfile(name: string): string {
@@ -561,23 +580,31 @@ Panel {
       root.persistSetting("profile", name)
       return "ok"
     }
-    function setGeoExclusion(enabled: bool): string {
-      nym.setGeoExclusion(enabled)
-      root.persistSetting("geoExclusion", enabled)
+    function setGeoExclusion(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setGeoExclusion(on)
+      root.persistSetting("geoExclusion", on)
       return "ok"
     }
-    function setSentry(enabled: bool): string {
-      nym.setSentry(enabled)
-      root.persistSetting("sentry", enabled)
+    function setSentry(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setSentry(on)
+      root.persistSetting("sentry", on)
       return "ok"
     }
-    function setNetworkStats(enabled: bool): string {
-      nym.setNetworkStats(enabled)
-      root.persistSetting("networkStats", enabled)
+    function setNetworkStats(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      nym.setNetworkStats(on)
+      root.persistSetting("networkStats", on)
       return "ok"
     }
-    function setSplitEnabled(enabled: bool): string {
-      root.setSplitEnabledState(enabled)
+    function setSplitEnabled(enabled: string): string {
+      var on = Model.parseIpcBool(enabled)
+      if (on === null) return "Invalid boolean"
+      root.setSplitEnabledState(on)
       return "ok"
     }
     function openSplitTunnel(): string {

@@ -38,7 +38,7 @@
       "sentry": false,
       "networkStats": false,
       "splitEnabled": true,
-      "splitExclude": ["netbird", "ssh"],
+      "splitExclude": [],
       "bridgeMode": "off",
       "transportPreference": "auto",
       "frontingMode": "onRetry",

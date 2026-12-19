@@ -56,38 +56,42 @@ class NormalizeNameTests(unittest.TestCase):
         self.assertEqual(nymsplit.normalize_name("/usr/bin/../bin/ssh"), "")
         self.assertEqual(nymsplit.normalize_name("usr/bin/ssh"), "")
 
+    def test_normalize_rules_is_path_only(self):
+        self.assertEqual(nymsplit.normalize_rule("ssh"), "")
+        self.assertEqual(nymsplit.normalize_rule("netbird"), "")
+        self.assertEqual(nymsplit.normalize_rule("/usr/bin/nym-vpnd"), "")
+        self.assertEqual(nymsplit.normalize_rule("/usr/bin/nym-vpnc"), "")
+        self.assertEqual(nymsplit.normalize_rule("/usr/bin/nym-exclude"), "")
+        self.assertEqual(nymsplit.normalize_rule("/usr/bin/../bin/ssh"), "")
+        self.assertEqual(nymsplit.normalize_rule("/usr/bin/ssh"), "/usr/bin/ssh")
+        self.assertEqual(
+            nymsplit.normalize_rules(["ssh", "netbird", "/usr/bin/ssh", "/usr/bin/ssh", "/usr/bin/nym-vpnd"]),
+            ["/usr/bin/ssh"],
+        )
+
 
 class ProcessMatchTests(unittest.TestCase):
-    def test_matches_comm(self):
-        self.assertTrue(nymsplit.process_matches("agy", "agy", "/opt/antigravity/antigravity"))
-
-    def test_matches_exe_basename(self):
-        self.assertTrue(
-            nymsplit.process_matches("antigravity", "agy", "/opt/antigravity/antigravity")
+    def test_bare_names_never_match(self):
+        self.assertFalse(nymsplit.process_matches("agy", "agy", "/opt/antigravity/antigravity"))
+        self.assertFalse(nymsplit.process_matches("antigravity", "agy", "/opt/antigravity/antigravity"))
+        self.assertFalse(nymsplit.process_matches("AGY", "agy", "/opt/agy"))
+        self.assertFalse(
+            nymsplit.process_matches("google-chrome-stable", "google-chrome-s", "/usr/bin/google-chrome-stable")
         )
-
-    def test_case_insensitive(self):
-        self.assertTrue(nymsplit.process_matches("AGY", "agy", "/opt/agy"))
-
-    def test_truncated_comm_matches_full_name(self):
-        comm = "google-chrome-s"
-        self.assertEqual(len(comm), 15)
-        self.assertTrue(
-            nymsplit.process_matches("google-chrome-stable", comm, "/usr/bin/google-chrome-stable")
-        )
+        self.assertFalse(nymsplit.process_matches("ssh", "ssh", "/usr/bin/ssh"))
 
     def test_truncated_comm_does_not_match_different_binary(self):
         comm = "google-chrome-s"
         self.assertEqual(len(comm), 15)
         self.assertFalse(
-            nymsplit.process_matches("google-chrome-stable", comm, "/usr/bin/google-chrome-beta")
+            nymsplit.process_matches("/usr/bin/google-chrome-stable", comm, "/usr/bin/google-chrome-beta")
         )
 
     def test_truncated_comm_without_exe_does_not_match(self):
-        self.assertFalse(nymsplit.process_matches("google-chrome-stable", "google-chrome-s", ""))
+        self.assertFalse(nymsplit.process_matches("/usr/bin/google-chrome-stable", "google-chrome-s", ""))
 
     def test_unrelated_name_does_not_match(self):
-        self.assertFalse(nymsplit.process_matches("agy", "firefox", "/usr/lib/firefox/firefox"))
+        self.assertFalse(nymsplit.process_matches("/opt/agy/agy", "firefox", "/usr/lib/firefox/firefox"))
 
     def test_matches_absolute_exe_path(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,7 +178,7 @@ class SyncDeltaTests(unittest.TestCase):
         ]
         add, remove = nymsplit.sync_delta(
             processes,
-            names=["agy"],
+            names=["/opt/antigravity/antigravity"],
             excluded=[43, 88],
         )
         self.assertEqual(add, [42])
@@ -187,6 +191,19 @@ class SyncDeltaTests(unittest.TestCase):
         add, remove = nymsplit.sync_delta(processes, names=[], excluded=[42, 99])
         self.assertEqual(add, [])
         self.assertEqual(remove, [42, 99])
+
+    def test_managed_set_preserves_unmanaged_exclusions(self):
+        processes = [
+            {"name": "agy", "pids": [42], "exe": "/opt/antigravity/antigravity", "comm": "agy"},
+        ]
+        add, remove = nymsplit.sync_delta(
+            processes,
+            names=["/opt/antigravity/antigravity"],
+            excluded=[43, 88],
+            managed={43},
+        )
+        self.assertEqual(add, [42])
+        self.assertEqual(remove, [43])
 
 
 class SyncTests(unittest.TestCase):
@@ -213,13 +230,21 @@ class SyncTests(unittest.TestCase):
                 "comm": "agy",
             }
         ]
-        with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
-             mock.patch.object(nymsplit, "scan_proc", return_value=processes):
-            payload = nymsplit.sync_excludes(["agy"])
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            (cache_dir / "split-managed.json").write_text(
+                json.dumps({"pids": {"4242": "", "4343": ""}}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "scan_proc", return_value=processes), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                payload = nymsplit.sync_excludes(["/opt/antigravity/antigravity", "agy"])
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["supported"])
-        self.assertEqual(payload["names"], ["agy"])
-        self.assertEqual(payload["attached"][0]["name"], "agy")
+        self.assertEqual(payload["names"], ["/opt/antigravity/antigravity"])
+        self.assertEqual(payload["attached"][0]["name"], "/opt/antigravity/antigravity")
         self.assertEqual(payload["attached"][0]["pids"], [42, 4242])
         self.assertIn(["split-tunnel", "add-process", "42"], calls)
         self.assertIn(["split-tunnel", "remove-process", "4343"], calls)
@@ -232,18 +257,22 @@ class SyncTests(unittest.TestCase):
             calls.append(args)
             return 0, SPLIT_GET_OFF, ""
 
-        with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
-             mock.patch.object(nymsplit, "scan_proc", return_value=[]):
-            payload = nymsplit.sync_excludes(["agy"])
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": tmp}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "scan_proc", return_value=[]):
+                payload = nymsplit.sync_excludes(["agy"])
         self.assertTrue(payload["ok"])
         self.assertFalse(payload["supported"])
         self.assertEqual(payload["attached"], [])
         self.assertEqual(calls, [["split-tunnel", "get"]])
 
     def test_sync_get_error_does_not_hide_feature(self):
-        with mock.patch.object(nymsplit, "run_vpnc", return_value=(1, "", "polkit denied")), \
-             mock.patch.object(nymsplit, "scan_proc", return_value=[]):
-            payload = nymsplit.sync_excludes(["agy"])
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": tmp}), \
+                 mock.patch.object(nymsplit, "run_vpnc", return_value=(1, "", "polkit denied")), \
+                 mock.patch.object(nymsplit, "scan_proc", return_value=[]):
+                payload = nymsplit.sync_excludes(["agy"])
         self.assertFalse(payload["ok"])
         self.assertTrue(payload["supported"])
         self.assertEqual(payload["attached"], [])
@@ -258,10 +287,13 @@ class SyncTests(unittest.TestCase):
                 return 1, "", "permission denied"
             return 1, "", "unexpected"
 
-        processes = [{"name": "agy", "pids": [42], "exe": "", "comm": "agy"}]
-        with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
-             mock.patch.object(nymsplit, "scan_proc", return_value=processes):
-            payload = nymsplit.sync_excludes(["agy"])
+        processes = [{"name": "agy", "pids": [42], "exe": "/opt/agy/agy", "comm": "agy"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": tmp}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "scan_proc", return_value=processes), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                payload = nymsplit.sync_excludes(["/opt/agy/agy"])
         self.assertFalse(payload["ok"])
         self.assertTrue(payload["supported"])
         self.assertIn("add-process 42", payload["error"])
@@ -276,11 +308,161 @@ class SyncTests(unittest.TestCase):
                 return 1, "", "permission denied"
             return 0, "", ""
 
-        with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
-             mock.patch.object(nymsplit, "scan_proc", return_value=[]):
-            payload = nymsplit.sync_excludes([])
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            (cache_dir / "split-managed.json").write_text(
+                json.dumps({"pids": {"4242": "", "4343": ""}}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "scan_proc", return_value=[]), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                payload = nymsplit.sync_excludes([])
         self.assertFalse(payload["ok"])
         self.assertIn("remove-process", payload["error"])
+
+    def test_sync_preserves_adhoc_pids_and_removes_unconfigured_managed_pids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            ssh_bin = bin_dir / "ssh"
+            adhoc_bin = bin_dir / "curl"
+            ssh_bin.write_text("", encoding="utf-8")
+            adhoc_bin.write_text("", encoding="utf-8")
+
+            _write_proc(proc_root, 100, "ssh", str(ssh_bin))
+            (proc_root / "100" / "stat").write_text("100 (ssh) S " + "0 " * 18 + "1111 0\n", encoding="utf-8")
+            _write_proc(proc_root, 200, "curl", str(adhoc_bin))
+            (proc_root / "200" / "stat").write_text("200 (curl) S " + "0 " * 18 + "2222 0\n", encoding="utf-8")
+
+            # Simulate ad-hoc PID 200 already excluded via nym-exclude, plus PID 100 matching rule
+            excluded_now = {200}
+            calls = []
+
+            def fake_vpnc(args, timeout=20):
+                calls.append(args)
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    lines = ["Excluded processes: " + str(len(excluded_now))]
+                    lines.extend(f"- pid: {p}" for p in sorted(excluded_now))
+                    return 0, "\n".join(lines) + "\n", ""
+                if args[:2] == ["split-tunnel", "add-process"]:
+                    excluded_now.add(int(args[2]))
+                    return 0, "", ""
+                if args[:2] == ["split-tunnel", "remove-process"]:
+                    excluded_now.discard(int(args[2]))
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                # Sync 1: /.../ssh is configured -> adds 100, leaves ad-hoc 200 alone
+                res1 = nymsplit.sync_excludes([str(ssh_bin)], proc_root=proc_root)
+                self.assertTrue(res1["ok"])
+                self.assertEqual(excluded_now, {100, 200})
+
+                # Sync 2: ssh removed -> removes 100, still preserves ad-hoc 200
+                res2 = nymsplit.sync_excludes([], proc_root=proc_root)
+                self.assertTrue(res2["ok"])
+                self.assertEqual(excluded_now, {200})
+            self.assertNotIn(["split-tunnel", "remove-process", "200"], calls)
+
+    def test_sync_does_not_evict_reused_pid_with_changed_starttime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            adhoc_bin = root / "curl"
+            adhoc_bin.write_text("", encoding="utf-8")
+            _write_proc(proc_root, 300, "curl", str(adhoc_bin))
+            (proc_root / "300" / "stat").write_text("300 (curl) S " + "0 " * 18 + "9999 0\n", encoding="utf-8")
+            (cache_dir / "split-managed.json").write_text(
+                json.dumps({"pids": {"300": "1111"}}),
+                encoding="utf-8",
+            )
+            calls = []
+
+            def fake_vpnc(args, timeout=20):
+                calls.append(args)
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    return 0, "Excluded processes: 1\n- pid: 300\n", ""
+                return 0, "", ""
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res = nymsplit.sync_excludes([], proc_root=proc_root)
+            self.assertTrue(res["ok"])
+            self.assertNotIn(["split-tunnel", "remove-process", "300"], calls)
+
+    def test_read_root_cmdline_exe_and_scan_proc_permission_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+
+            nb = bin_dir / "netbird"
+            nb.write_text("", encoding="utf-8")
+            nb_link = bin_dir / "netbird-link"
+            nb_link.symlink_to(nb)
+            long_bin = bin_dir / "very-long-daemon-name"
+            long_bin.write_text("", encoding="utf-8")
+            writable = bin_dir / "writable-daemon"
+            writable.write_text("", encoding="utf-8")
+
+            def make_proc(pid: int, comm: str, argv: list[str]) -> Path:
+                p = proc_root / str(pid)
+                p.mkdir(parents=True)
+                (p / "comm").write_text(comm + "\n", encoding="utf-8")
+                (p / "cmdline").write_bytes(b"\x00".join(a.encode("utf-8") for a in argv) + b"\x00")
+                return p
+
+            p_root = make_proc(10, "netbird", [str(nb), "service"])
+            p_trunc = make_proc(11, "very-long-daemo", [str(long_bin)])
+            p_rel = make_proc(12, "netbird", ["netbird", "service"])
+            p_nonroot = make_proc(13, "netbird", [str(nb)])
+            p_writable = make_proc(14, "writable-daemon", [str(writable)])
+            p_mismatch = make_proc(15, "otherproc", [str(nb)])
+            p_symlink = make_proc(16, "netbird", [str(nb_link)])
+
+            orig_stat = Path.stat
+
+            def fake_stat(self, *args, **kwargs):
+                st = orig_stat(self, *args, **kwargs)
+                if self == p_nonroot:
+                    return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 1000, 1000, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                if self == writable.resolve():
+                    return os.stat_result((0o100775, st.st_ino, st.st_dev, st.st_nlink, 0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                if self in {p_root, p_trunc, p_rel, p_writable, p_mismatch, p_symlink, nb.resolve(), long_bin.resolve()}:
+                    mode = st.st_mode & ~0o022
+                    return os.stat_result((mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with mock.patch.object(Path, "readlink", side_effect=PermissionError("denied")), \
+                 mock.patch.object(Path, "stat", autospec=True, side_effect=fake_stat):
+                rows = nymsplit.scan_proc(proc_root)
+
+            by_pid = {pid: r for r in rows for pid in r["pids"]}
+            self.assertEqual(by_pid[10]["exe"], str(nb.resolve()))
+            self.assertEqual(by_pid[11]["exe"], str(long_bin.resolve()))
+            self.assertEqual(by_pid[16]["exe"], str(nb.resolve()))
+            self.assertEqual(by_pid[12]["exe"], "")
+            self.assertEqual(by_pid[13]["exe"], "")
+            self.assertEqual(by_pid[14]["exe"], "")
+            self.assertEqual(by_pid[15]["exe"], "")
+            self.assertEqual(nymsplit.wanted_pids(rows, [str(nb)]), {10, 16})
+            self.assertEqual(nymsplit.wanted_pids(rows, [str(long_bin)]), {11})
+            self.assertEqual(nymsplit.wanted_pids(rows, [str(writable)]), set())
 
 
 class WrapperTests(unittest.TestCase):
@@ -301,7 +483,7 @@ class WrapperTests(unittest.TestCase):
             dest_dir = root / "bin"
             dest_dir.mkdir()
             installed = nymsplit.sync_wrappers(
-                ["ssh"],
+                [str(real)],
                 wrapper_dir=dest_dir,
                 bindir=root,
                 exclude_bin=exclude,
@@ -311,8 +493,9 @@ class WrapperTests(unittest.TestCase):
             self.assertTrue(dest.is_file())
             self.assertTrue(os.access(dest, os.X_OK))
             self.assertIn(nymsplit.WRAPPER_MARKER, dest.read_text(encoding="utf-8"))
+            # Bare name never installs a wrapper either
             removed = nymsplit.sync_wrappers(
-                [],
+                ["ssh"],
                 wrapper_dir=dest_dir,
                 bindir=root,
                 exclude_bin=exclude,
@@ -375,7 +558,7 @@ class WrapperTests(unittest.TestCase):
             exclude.write_text("#!/bin/sh\n", encoding="utf-8")
             exclude.chmod(0o755)
             installed = nymsplit.sync_wrappers(
-                ["ssh"],
+                [str(real)],
                 wrapper_dir=dest_dir,
                 bindir=root,
                 exclude_bin=exclude,
@@ -397,7 +580,7 @@ class WrapperTests(unittest.TestCase):
             exclude.write_text("#!/bin/sh\n", encoding="utf-8")
             exclude.chmod(0o755)
             installed = nymsplit.sync_wrappers(
-                ["sudo"],
+                [str(real)],
                 wrapper_dir=dest_dir,
                 bindir=root,
                 exclude_bin=exclude,
@@ -420,7 +603,7 @@ class WrapperTests(unittest.TestCase):
             exclude.write_text("#!/bin/sh\n", encoding="utf-8")
             exclude.chmod(0o755)
             installed = nymsplit.sync_wrappers(
-                ["ssh"],
+                [str(real)],
                 wrapper_dir=dest_dir,
                 bindir=root,
                 exclude_bin=exclude,
@@ -662,9 +845,44 @@ class DesktopAppAndClearTests(unittest.TestCase):
         self.assertNotIn("brave", apps[0]["aliases"])
         self.assertNotIn("sharedotherapp", apps[0]["aliases"])
 
+    def test_bare_name_rules_never_expand_or_match_default_bindirs(self):
+        with mock.patch.object(nymsplit, "_resolve_script_exec_paths", side_effect=AssertionError("should not probe")):
+            self.assertEqual(nymsplit._rule_needles("ssh"), [])
+            self.assertEqual(nymsplit._rule_needles("netbird"), [])
+            self.assertEqual(nymsplit._rule_needles("brave-origin"), [])
+        procs = [
+            {"name": "ssh", "pids": [101], "exe": "/usr/bin/ssh", "comm": "ssh"},
+            {"name": "brave", "pids": [202], "exe": "", "comm": "brave"},
+        ]
+        self.assertEqual(nymsplit.wanted_pids(procs, ["ssh", "brave"]), set())
+
+    def test_desktop_file_unresolved_has_empty_aliases_and_match_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "missing.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Missing\nExec=definitely-nonexistent-binary-xyz\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(nymsplit.shutil, "which", return_value=None):
+                apps = nymsplit.list_desktop_apps([app_dir])
+        self.assertEqual(len(apps), 1)
+        self.assertEqual(apps[0]["execPath"], "")
+        self.assertEqual(apps[0]["matchPaths"], [])
+        self.assertEqual(apps[0]["aliases"], [])
+
+    def test_manifest_default_split_exclude_is_empty(self):
+        manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["barWidget"]["defaults"]["splitExclude"], [])
+
     def test_clear_excludes_calls_clear_processes_and_cleans_wrappers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            wrapper_dir = Path(tmp)
+            root = Path(tmp)
+            wrapper_dir = root / "bin"
+            wrapper_dir.mkdir()
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            state_file = cache_dir / "split-managed.json"
+            state_file.write_text(json.dumps({"pids": {"100": "1111"}}), encoding="utf-8")
             mine = wrapper_dir / "ssh"
             mine.write_text(nymsplit.wrapper_script("/usr/bin/ssh", "/usr/bin/nym-exclude"), encoding="utf-8")
             calls = []
@@ -678,8 +896,15 @@ class DesktopAppAndClearTests(unittest.TestCase):
                 return 1, "", "unexpected"
 
             with mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
-                 mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_WRAPPER_DIR": str(wrapper_dir)}):
+                 mock.patch.dict(
+                     os.environ,
+                     {
+                         "OMARCHY_NYMVPN_WRAPPER_DIR": str(wrapper_dir),
+                         "OMARCHY_NYMVPN_CACHE": str(cache_dir),
+                     },
+                 ):
                 payload = nymsplit.clear_excludes()
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"pids": {}})
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["wrappers"], [])
         self.assertFalse(mine.exists())

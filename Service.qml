@@ -834,7 +834,7 @@ Item {
   }
 
   function setSplitExclude(names) {
-    splitExclude = Model.asProcessNames(names)
+    splitExclude = Model.asSplitRules(names)
   }
 
   function setSplitEnabled(enabled) {
@@ -866,7 +866,7 @@ Item {
       clearSplit()
       return
     }
-    var list = names !== undefined ? Model.asProcessNames(names) : splitExclude
+    var list = names !== undefined ? Model.asSplitRules(names) : splitExclude
     if (splitSyncProcess.running) {
       _splitPending = list
       return
@@ -1030,7 +1030,7 @@ Item {
 
   function elideStatus(text) {
     var value = String(text || "").replace(/\s+/g, " ").trim()
-    return value.length > 140 ? value.substring(0, 137) + "…" : value
+    return value.length > 240 ? value.substring(0, 237) + "…" : value
   }
 
   Timer {
@@ -1244,7 +1244,11 @@ Item {
         actionStatusTimer.restart()
       } else {
         var message = "Could not save account"
-        if (parsed && parsed.error) message = String(parsed.error)
+        if (parsed && parsed.error) {
+          message = String(parsed.error)
+          var detail = parsed.detail ? String(parsed.detail).trim() : ""
+          if (detail !== "") message += ": " + detail
+        }
         root.lastError = root.elideStatus(message)
         root.actionStatus = root.lastError
         actionStatusTimer.restart()
@@ -1323,7 +1327,7 @@ Item {
       for (var i = 0; i < lines.length; i++) {
         var line = lines[i].trim()
         var lower = line.toLowerCase()
-        if (lower.indexOf("account identity:") === 0) {
+        if (lower.indexOf("account identity:") === 0 || lower.indexOf("identity:") === 0) {
           var val = line.split(":").slice(1).join(":").trim()
           if (val !== "" && val.toLowerCase() !== "unset" && val.toLowerCase() !== "none") {
             root.accountIdDetail = val
@@ -1373,12 +1377,12 @@ Item {
   }
 
   Component.onCompleted: {
-    splitExclude = Model.asProcessNames(settings ? settings.splitExclude : [])
+    splitExclude = Model.asSplitRules(settings ? settings.splitExclude : [])
     splitEnabled = setting("splitEnabled", true) !== false
   }
 
   onSettingsChanged: {
-    splitExclude = Model.asProcessNames(settings ? settings.splitExclude : [])
+    splitExclude = Model.asSplitRules(settings ? settings.splitExclude : [])
     splitEnabled = setting("splitEnabled", true) !== false
     if (installed && daemon) refresh()
   }
