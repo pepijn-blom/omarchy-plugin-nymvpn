@@ -588,5 +588,270 @@ Active Connections: 3
         self.assertEqual(snap["connectedExitCountry"], "BE")
 
 
+class Parse2026_18FormatTests(unittest.TestCase):
+    def test_account_get_2026_18(self):
+        raw_set = """Identity: n1abcnotarealaddress000000000000000000
+Mode:     api
+State:    ready to connect
+"""
+        parsed = nymstatus.parse_account_get(raw_set)
+        self.assertTrue(parsed["accountSet"])
+        self.assertFalse(parsed["bandwidthExceeded"])
+        self.assertNotIn("accountIdentity", parsed)
+
+        raw_unset = """Identity: unset
+Mode:     none
+State:    logged out
+"""
+        self.assertFalse(nymstatus.parse_account_get(raw_unset)["accountSet"])
+
+        raw_canonical_only = """Canonical identity: n1abcnotarealaddress000000000000000000
+Mode: api
+"""
+        self.assertFalse(nymstatus.parse_account_get(raw_canonical_only)["accountSet"])
+
+        raw_exceeded = """Identity: n1abcnotarealaddress000000000000000000
+Mode:     api
+State:    bandwidth exceeded
+"""
+        parsed_ex = nymstatus.parse_account_get(raw_exceeded)
+        self.assertTrue(parsed_ex["accountSet"])
+        self.assertTrue(parsed_ex["bandwidthExceeded"])
+
+    def test_account_summary_2026_18(self):
+        raw = """Account:           n1abcnotarealaddress000000000000000000
+Mode:              api
+Status:            active
+This device:       active
+Remaining devices: 5
+Last synced:       2026-12-19 14:01 UTC
+
+Subscription:
+  Kind:            2 years
+  Status:          active
+  Valid from:      2025-04-24 03:25 UTC
+  Valid until:     2027-07-31 03:25 UTC
+  Recurring:       no
+  Stacked:         no
+
+Traffic:
+  Used:            25 GB of 25000 GB
+  Resets:          2026-12-20 00:00 UTC
+
+Sign-in methods:
+"""
+        parsed = nymstatus.parse_account_summary(raw)
+        self.assertEqual(parsed["usedGb"], 25)
+        self.assertEqual(parsed["limitGb"], 25000)
+        self.assertTrue(parsed["quotaKnown"])
+        self.assertEqual(parsed["resetUtc"], "2026-12-20T00:00:00Z")
+        self.assertEqual(parsed["subscriptionStatus"], "active")
+        self.assertEqual(parsed["subscriptionValidUntilUtc"], "2027-07-31T03:25:00Z")
+        self.assertEqual(parsed["remainingDevices"], 5)
+        self.assertNotIn("n1abcnotarealaddress000000000000000000", json.dumps(parsed))
+
+    def test_account_summary_2026_18_edge_cases(self):
+        no_sub = """Account:           n1abcnotarealaddress000000000000000000
+Status:            active
+Traffic:
+  Used:            12.5 GB of 50 GB
+  Resets:          2026-12-20 00:05:30 UTC
+"""
+        parsed = nymstatus.parse_account_summary(no_sub)
+        self.assertEqual(parsed["usedGb"], 12.5)
+        self.assertEqual(parsed["limitGb"], 50)
+        self.assertTrue(parsed["quotaKnown"])
+        self.assertEqual(parsed["resetUtc"], "2026-12-20T00:05:30Z")
+        self.assertEqual(parsed["subscriptionStatus"], "")
+        self.assertEqual(parsed["subscriptionValidUntilUtc"], "")
+
+        self.assertFalse(nymstatus.parse_account_summary("No account summary available\n")["quotaKnown"])
+        self.assertFalse(nymstatus.parse_account_summary("No usage data available\n")["quotaKnown"])
+
+    def test_gateway_get_2026_18(self):
+        live = """Entry:            auto, excluding your jurisdiction
+Exit:             random
+Residential exit: off
+"""
+        parsed = nymstatus.parse_gateway_get(live)
+        self.assertTrue(parsed["entryAuto"])
+        self.assertTrue(parsed["entryExcludeUser"])
+        self.assertTrue(parsed["exitRandom"])
+        self.assertFalse(parsed["residentialExit"])
+
+        both_auto = """Entry:            auto
+Exit:             auto, excluding your and the entry gateway's jurisdictions
+Residential exit: on
+"""
+        parsed_auto = nymstatus.parse_gateway_get(both_auto)
+        self.assertTrue(parsed_auto["entryAuto"])
+        self.assertFalse(parsed_auto["entryExcludeUser"])
+        self.assertTrue(parsed_auto["exitAuto"])
+        self.assertTrue(parsed_auto["exitExcludeUser"])
+        self.assertTrue(parsed_auto["exitExcludeEntry"])
+        self.assertTrue(parsed_auto["residentialExit"])
+
+        countries = nymstatus.parse_gateway_get("Entry: DE\nExit: Germany (JP)\n")
+        self.assertEqual(countries["entryCountry"], "DE")
+        self.assertEqual(countries["exitCountry"], "JP")
+
+        gw_id = nymstatus.parse_gateway_get(
+            "Entry: 2TSaJhTD8DehrymqeFMRVy5zqquQLp4c4TpKrUMFichy\n"
+            "Exit: ID 2zHiExNRKiCXVKS35SNKtK4apGfZELMpA1jJ2gVevJoz\n"
+        )
+        self.assertEqual(gw_id["entryCountry"], "")
+        self.assertEqual(gw_id["exitCountry"], "")
+
+    def test_tunnel_get_2026_18(self):
+        live = """IPv6:                        off
+Two-hop:                     on
+Netstack:                    off
+Bridge mode:                 off
+Transport preference:        auto
+Geo location:                on
+Gateway independence:        on
+  Different node family:     on
+  Different ASN:             on
+  Different subnet:          on
+  Notifications:             on
+
+Mixnet traffic:
+  Loop cover stream delay:   default
+  Average packet delay:      default
+  Message sending delay:     default
+  Real traffic Poisson rate: on
+  Background cover traffic:  on
+  Min mixnode performance:   default
+  Min gateway performance:   default
+"""
+        parsed = nymstatus.parse_tunnel_get(live)
+        self.assertFalse(parsed["ipv6"])
+        self.assertTrue(parsed["twoHop"])
+        self.assertEqual(parsed["bridgeMode"], "off")
+        self.assertFalse(parsed["circumvention"])
+        self.assertEqual(parsed["transportPreference"], "auto")
+        self.assertTrue(parsed["gatewayIndependence"])
+        self.assertIsNone(parsed["mixnetLoopCoverDelay"])
+        self.assertIsNone(parsed["mixnetAveragePacketDelay"])
+        self.assertIsNone(parsed["mixnetMessageSendingDelay"])
+        self.assertFalse(parsed["mixnetDisablePoissonRate"])
+        self.assertFalse(parsed["mixnetDisableBackgroundCover"])
+
+        tuned = """IPv6: on
+Two-hop: off
+Bridge mode: auto
+Mixnet traffic:
+  Loop cover stream delay:   50 ms
+  Average packet delay:      15ms
+  Message sending delay:     10
+  Real traffic Poisson rate: off
+  Background cover traffic:  off
+"""
+        parsed_tuned = nymstatus.parse_tunnel_get(tuned)
+        self.assertEqual(parsed_tuned["bridgeMode"], "auto")
+        self.assertTrue(parsed_tuned["circumvention"])
+        self.assertEqual(parsed_tuned["mixnetLoopCoverDelay"], 50)
+        self.assertEqual(parsed_tuned["mixnetAveragePacketDelay"], 15)
+        self.assertEqual(parsed_tuned["mixnetMessageSendingDelay"], 10)
+        self.assertTrue(parsed_tuned["mixnetDisablePoissonRate"])
+        self.assertTrue(parsed_tuned["mixnetDisableBackgroundCover"])
+
+        bridge_on = nymstatus.parse_tunnel_get("Bridge mode: on\n")
+        self.assertEqual(bridge_on["bridgeMode"], "on")
+        self.assertTrue(bridge_on["circumvention"])
+
+    def test_dns_2026_18(self):
+        custom_off = """Custom DNS: off
+Servers:
+  - udp+tcp://1.1.1.1
+  - udp+tcp://1.0.0.1
+"""
+        parsed = nymstatus.parse_dns_get(custom_off)
+        self.assertFalse(parsed["customDns"])
+        self.assertEqual(parsed["customDnsList"], ["1.1.1.1", "1.0.0.1"])
+
+        custom_mixed = """Custom DNS: on
+Servers:
+  - udp+tcp://[2606:4700:4700::1111]
+  - udp://9.9.9.9
+  - tcp://8.8.8.8
+  - tls://9.9.9.9:853#dns.quad9.net
+  - tls://9.9.9.9:8853#custom.quad9.net
+  - https://9.9.9.9:443/dns-query#dns.quad9.net
+  - quic://[2620:fe::fe]:853#dns.quad9.net
+  - h3://1.1.1.1:443/dns-query#cloudflare-dns.com
+"""
+        parsed_mixed = nymstatus.parse_dns_get(custom_mixed)
+        self.assertTrue(parsed_mixed["customDns"])
+        self.assertEqual(
+            parsed_mixed["customDnsList"],
+            [
+                "2606:4700:4700::1111",
+                "udp://9.9.9.9",
+                "tcp://8.8.8.8",
+                "tls://9.9.9.9#dns.quad9.net",
+                "tls://9.9.9.9:8853#custom.quad9.net",
+                "https://9.9.9.9/dns-query#dns.quad9.net",
+                "quic://[2620:fe::fe]#dns.quad9.net",
+                "h3://1.1.1.1/dns-query#cloudflare-dns.com",
+            ],
+        )
+
+        default_live = """Quad9: on
+Servers:
+  - tls://9.9.9.9:853#dns.quad9.net
+  - https://1.1.1.1:443/dns-query#cloudflare-dns.com
+"""
+        self.assertEqual(
+            nymstatus.parse_default_dns_get(default_live),
+            ["tls://9.9.9.9#dns.quad9.net", "https://1.1.1.1/dns-query#cloudflare-dns.com"],
+        )
+
+    def test_geo_exclusion_network_stats_socks5_2026_18(self):
+        geo_off = """Geo exclusion:      off
+Listen port:        1081
+Excluded countries: none
+"""
+        self.assertEqual(
+            nymstatus.parse_geo_exclusion_get(geo_off),
+            {"geoExclusion": False, "geoExclusionCountries": ""},
+        )
+        geo_on = """Geo exclusion:      on
+Listen port:        1081
+Excluded countries: CN RU
+"""
+        self.assertEqual(
+            nymstatus.parse_geo_exclusion_get(geo_on),
+            {"geoExclusion": True, "geoExclusionCountries": "CN RU"},
+        )
+
+        stats_off = """Network statistics:       off
+Report when disconnected: on
+"""
+        self.assertFalse(nymstatus.parse_network_stats_get(stats_off)["networkStats"])
+        self.assertTrue(nymstatus.parse_network_stats_get("Network statistics: on\n")["networkStats"])
+
+        s5_off = """State:              disabled
+SOCKS5 address:     none
+HTTP RPC address:   none
+Active connections: 0
+"""
+        parsed_off = nymstatus.parse_socks5_status(s5_off)
+        self.assertFalse(parsed_off["socks5Enabled"])
+        self.assertEqual(parsed_off["socks5Listen"], "")
+        self.assertEqual(parsed_off["httpRpcListen"], "")
+
+        s5_on = """State:              enabled
+SOCKS5 address:     127.0.0.1:1080
+HTTP RPC address:   127.0.0.1:8545
+Active connections: 2
+"""
+        parsed_on = nymstatus.parse_socks5_status(s5_on)
+        self.assertTrue(parsed_on["socks5Enabled"])
+        self.assertEqual(parsed_on["socks5Listen"], "127.0.0.1:1080")
+        self.assertEqual(parsed_on["httpRpcListen"], "127.0.0.1:8545")
+        self.assertEqual(parsed_on["socks5Connections"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

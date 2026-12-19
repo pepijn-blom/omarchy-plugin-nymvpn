@@ -244,7 +244,7 @@ RESET_BARE_RE = re.compile(
     re.IGNORECASE,
 )
 RESET_DT_RE = re.compile(
-    r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})"
+    r"(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?"
 )
 ACCOUNT_ID_RE = re.compile(r"n1[0-9a-z]{20,}", re.IGNORECASE)
 UNAVAILABLE_RE = re.compile(
@@ -253,6 +253,24 @@ UNAVAILABLE_RE = re.compile(
 SUB_STATUS_RE = re.compile(r'status\s*:\s*"([^"]+)"')
 SUB_VALID_UNTIL_RE = re.compile(r"valid_until_utc\s*:\s*(\d+)")
 REMAINING_DEVICES_RE = re.compile(r"remaining_devices\s*:\s*(\d+)")
+SUMMARY_USED_OF_RE = re.compile(
+    r"^\s*Used:\s*([0-9.]+)\s*GB\s+of\s+([0-9.]+)\s*GB", re.M | re.I
+)
+SUMMARY_RESETS_RE = re.compile(
+    r"^\s*Resets:\s*(\d{4}-\d{1,2}-\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?)", re.M
+)
+SUMMARY_DEVICES_RE = re.compile(r"^\s*Remaining devices:\s*(\d+)", re.M | re.I)
+SUMMARY_NO_DATA_RE = re.compile(
+    r"No (?:usage data|account summary) available", re.I
+)
+SUMMARY_SUB_HEADER_RE = re.compile(r"^Subscription:[ \t]*$", re.M | re.I)
+SUMMARY_SUB_STATUS_RE = re.compile(r"^\s+Status:\s*(.+?)\s*$", re.M | re.I)
+SUMMARY_SUB_VALID_UNTIL_RE = re.compile(
+    r"^\s+Valid until:\s*(\d{4}-\d{1,2}-\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?)",
+    re.M | re.I,
+)
+GATEWAY_COUNTRY_TOKEN_RE = re.compile(r"\b([A-Z]{2})\b")
+MIX_MS_VALUE_RE = re.compile(r"^\s*([0-9]+)(?:\s*ms)?\s*$", re.I)
 OPT_UINT_RE_FMT = r"{key}\s*:\s*(None|Some\(\s*(\d+)\s*\))"
 MIX_LOOP_COVER_RE = re.compile(
     r"poisson_parameter_for_loop_cover_stream\s*:\s*(None|Some\(\s*(\d+)\s*\))"
@@ -392,7 +410,8 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
     exit_exclude_entry = False
     residential = False
     for line in text.splitlines():
-        lower = line.lower()
+        stripped = line.strip()
+        lower = stripped.lower()
         match = COUNTRY_POINT_RE.search(line)
         if "entry point:" in lower:
             if match:
@@ -411,6 +430,31 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
                 exit_auto = True
                 exit_exclude_user = "exclude_user_country: true" in lower
                 exit_exclude_entry = "exclude_entry_point_country: true" in lower
+        elif lower.startswith("entry:"):
+            val = stripped.split(":", 1)[1].strip()
+            val_lower = val.lower()
+            if val_lower == "random":
+                entry_random = True
+            elif val_lower.startswith("auto"):
+                entry_auto = True
+                entry_exclude_user = "excluding" in val_lower
+            else:
+                iso_m = ISO_RE.search(val) or GATEWAY_COUNTRY_TOKEN_RE.search(val)
+                if iso_m and iso_m.group(1).upper() not in {"ID", "OK"}:
+                    entry = iso_m.group(1).upper()
+        elif lower.startswith("exit:"):
+            val = stripped.split(":", 1)[1].strip()
+            val_lower = val.lower()
+            if val_lower == "random":
+                exit_random = True
+            elif val_lower.startswith("auto"):
+                exit_auto = True
+                exit_exclude_user = "excluding" in val_lower
+                exit_exclude_entry = "entry gateway" in val_lower
+            else:
+                iso_m = ISO_RE.search(val) or GATEWAY_COUNTRY_TOKEN_RE.search(val)
+                if iso_m and iso_m.group(1).upper() not in {"ID", "OK"}:
+                    exit_country = iso_m.group(1).upper()
         elif "residential exit:" in lower:
             residential = _is_on(line.split(":", 1)[-1])
     return {
@@ -465,6 +509,14 @@ def _parse_transport_preference(raw: str) -> str:
     return "auto"
 
 
+def _parse_optional_ms(value: str) -> int | None:
+    stripped = str(value or "").strip()
+    if not stripped or stripped.lower() in {"default", "none"}:
+        return None
+    match = MIX_MS_VALUE_RE.match(stripped)
+    return int(match.group(1)) if match else None
+
+
 def parse_tunnel_get(raw: str) -> dict[str, Any]:
     text = str(raw or "")
     two_hop = False
@@ -472,25 +524,52 @@ def parse_tunnel_get(raw: str) -> dict[str, Any]:
     bridge_mode = "off"
     transport_pref = "auto"
     independence = False
+    loop_delay: int | None = None
+    avg_delay: int | None = None
+    msg_delay: int | None = None
+    disable_poisson: bool | None = None
+    disable_bg: bool | None = None
     for line in text.splitlines():
-        lower = line.lower()
-        value = line.split(":", 1)[-1] if ":" in line else ""
+        stripped = line.strip()
+        lower = stripped.lower()
+        value = stripped.split(":", 1)[-1].strip() if ":" in stripped else ""
         if lower.startswith("two-hop:"):
             two_hop = _is_on(value)
         elif lower.startswith("ipv6:"):
             ipv6 = _is_on(value)
-        elif lower.startswith("circumvention"):
+        elif lower.startswith("circumvention") or lower.startswith("bridge mode:"):
             bridge_mode = _parse_bridge_mode(value)
         elif lower.startswith("transport preference:"):
             transport_pref = _parse_transport_preference(value)
         elif lower.startswith("gateway independence:"):
             independence = _is_on(value)
+        elif lower.startswith("loop cover stream delay:"):
+            loop_delay = _parse_optional_ms(value)
+        elif lower.startswith("average packet delay:"):
+            avg_delay = _parse_optional_ms(value)
+        elif lower.startswith("message sending delay:"):
+            msg_delay = _parse_optional_ms(value)
+        elif lower.startswith("real traffic poisson rate:"):
+            disable_poisson = not _is_on(value)
+        elif lower.startswith("background cover traffic:"):
+            disable_bg = not _is_on(value)
 
     loop_match = MIX_LOOP_COVER_RE.search(text)
     avg_match = MIX_AVG_DELAY_RE.search(text)
     msg_match = MIX_MSG_DELAY_RE.search(text)
     poisson_match = MIX_DISABLE_POISSON_RE.search(text)
     bg_match = MIX_DISABLE_BG_RE.search(text)
+
+    if loop_match:
+        loop_delay = int(loop_match.group(2)) if loop_match.group(2) else None
+    if avg_match:
+        avg_delay = int(avg_match.group(2)) if avg_match.group(2) else None
+    if msg_match:
+        msg_delay = int(msg_match.group(2)) if msg_match.group(2) else None
+    if poisson_match:
+        disable_poisson = poisson_match.group(1).lower() == "true"
+    if bg_match:
+        disable_bg = bg_match.group(1).lower() == "true"
 
     return {
         "twoHop": two_hop,
@@ -499,11 +578,11 @@ def parse_tunnel_get(raw: str) -> dict[str, Any]:
         "bridgeMode": bridge_mode,
         "transportPreference": transport_pref,
         "gatewayIndependence": independence,
-        "mixnetLoopCoverDelay": int(loop_match.group(2)) if loop_match and loop_match.group(2) else None,
-        "mixnetAveragePacketDelay": int(avg_match.group(2)) if avg_match and avg_match.group(2) else None,
-        "mixnetMessageSendingDelay": int(msg_match.group(2)) if msg_match and msg_match.group(2) else None,
-        "mixnetDisablePoissonRate": (poisson_match.group(1).lower() == "true") if poisson_match else False,
-        "mixnetDisableBackgroundCover": (bg_match.group(1).lower() == "true") if bg_match else False,
+        "mixnetLoopCoverDelay": loop_delay,
+        "mixnetAveragePacketDelay": avg_delay,
+        "mixnetMessageSendingDelay": msg_delay,
+        "mixnetDisablePoissonRate": bool(disable_poisson) if disable_poisson is not None else False,
+        "mixnetDisableBackgroundCover": bool(disable_bg) if disable_bg is not None else False,
     }
 
 
@@ -525,9 +604,55 @@ def parse_adblock_get(raw: str) -> dict[str, Any]:
     return {"adBlock": enabled}
 
 
+def _normalize_dns_url(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    if "://" not in value:
+        return value
+    scheme, rest = value.split("://", 1)
+    scheme = scheme.lower()
+    if scheme == "udp+tcp":
+        host = rest.split("/", 1)[0].split("#", 1)[0].strip()
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        return host
+    if scheme in {"udp", "tcp"}:
+        return f"{scheme}://{rest}"
+    if scheme in {"tls", "https", "quic", "h3"}:
+        fragment = ""
+        if "#" in rest:
+            rest, fragment = rest.split("#", 1)
+            fragment = f"#{fragment}"
+        path = ""
+        if "/" in rest:
+            hostport, path_part = rest.split("/", 1)
+            path = f"/{path_part}"
+        else:
+            hostport = rest
+        default_port = "853" if scheme in {"tls", "quic"} else "443"
+        if hostport.startswith("["):
+            bracket_end = hostport.find("]")
+            if bracket_end != -1:
+                host = hostport[: bracket_end + 1]
+                tail = hostport[bracket_end + 1 :]
+                if tail == f":{default_port}":
+                    hostport = host
+        elif hostport.count(":") == 1:
+            host, port = hostport.rsplit(":", 1)
+            if port == default_port:
+                hostport = host
+        return f"{scheme}://{hostport}{path}{fragment}"
+    return value
+
+
 def _format_dns_line(line: str) -> str:
     stripped = line.strip()
-    if not stripped or ":" not in stripped:
+    if not stripped:
+        return ""
+    if stripped.startswith("- "):
+        return _normalize_dns_url(stripped[2:])
+    if ":" not in stripped:
         return ""
     scheme, rest = stripped.split(":", 1)
     scheme = scheme.strip().lower()
@@ -572,6 +697,8 @@ def parse_dns_get(raw: str) -> dict[str, Any]:
     for line in str(raw or "").splitlines():
         stripped = line.strip()
         lower = stripped.lower()
+        if lower == "servers:":
+            continue
         if "custom dns" in lower:
             enabled = "enabled" in lower or _is_on(
                 stripped.split(":", 1)[-1] if ":" in stripped else stripped
@@ -592,7 +719,13 @@ def parse_default_dns_get(raw: str) -> list[str]:
     servers: list[str] = []
     for line in str(raw or "").splitlines():
         stripped = line.strip()
-        if not stripped or stripped.lower().startswith("default dns"):
+        lower = stripped.lower()
+        if (
+            not stripped
+            or lower.startswith("default dns")
+            or lower.startswith("quad9:")
+            or lower == "servers:"
+        ):
             continue
         formatted = _format_dns_line(stripped)
         if formatted and formatted not in servers:
@@ -625,10 +758,10 @@ def parse_socks5_status(raw: str) -> dict[str, Any]:
         val = stripped.split(":", 1)[1].strip()
         if lower.startswith("state:"):
             state = val or "Disabled"
-        elif lower.startswith("socks5 listen address:"):
+        elif lower.startswith("socks5 listen address:") or lower.startswith("socks5 address:"):
             if val.lower() not in {"none", ""}:
                 socks_listen = val.removeprefix("Some(").removesuffix(")")
-        elif lower.startswith("http rpc listen address:"):
+        elif lower.startswith("http rpc listen address:") or lower.startswith("http rpc address:"):
             if val.lower() not in {"none", ""}:
                 rpc_listen = val.removeprefix("Some(").removesuffix(")")
         elif lower.startswith("error:"):
@@ -663,12 +796,13 @@ def parse_geo_exclusion_get(raw: str) -> dict[str, Any]:
     enabled = False
     countries = ""
     for line in str(raw or "").splitlines():
-        lower = line.lower()
-        if "geo exclusion enabled:" in lower:
-            enabled = _is_on(line.split(":", 1)[-1])
-        elif "excluded countries:" in lower:
-            val = line.split(":", 1)[-1].strip()
-            if val and val != "(none)":
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower.startswith("geo exclusion enabled:") or lower.startswith("geo exclusion:"):
+            enabled = _is_on(stripped.split(":", 1)[-1])
+        elif lower.startswith("excluded countries:"):
+            val = stripped.split(":", 1)[-1].strip()
+            if val and val.lower() not in {"(none)", "none"}:
                 countries = " ".join(val.replace(",", " ").split())
     return {"geoExclusion": enabled, "geoExclusionCountries": countries}
 
@@ -685,7 +819,8 @@ def parse_sentry_get(raw: str) -> dict[str, Any]:
 def parse_network_stats_get(raw: str) -> dict[str, Any]:
     enabled = False
     for line in str(raw or "").splitlines():
-        if "anonymous network statistics collection:" in line.lower():
+        lower = line.strip().lower()
+        if lower.startswith("anonymous network statistics collection:") or lower.startswith("network statistics:"):
             enabled = _is_on(line.split(":", 1)[-1])
             break
     return {"networkStats": enabled}
@@ -804,7 +939,7 @@ def _iso_from_datetime(raw: str) -> str:
             int(match.group(3)),
             int(match.group(4)),
             int(match.group(5)),
-            int(match.group(6)),
+            int(match.group(6) or 0),
             tzinfo=timezone.utc,
         )
     except ValueError:
@@ -827,24 +962,66 @@ def parse_reset_utc(raw: str) -> str:
     return ""
 
 
+def _subscription_section(text: str) -> str:
+    header = SUMMARY_SUB_HEADER_RE.search(text)
+    if not header:
+        return ""
+    lines: list[str] = []
+    for line in text[header.end() :].lstrip("\r\n").splitlines():
+        if not line.strip():
+            break
+        if not line[:1].isspace():
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def parse_account_summary(raw: str) -> dict[str, Any]:
     text = str(raw or "")
     used_match = USED_GB_RE.search(text)
     limit_match = LIMIT_GB_RE.search(text)
-    used = _to_number(used_match.group(1)) if used_match else 0.0
-    limit = _to_number(limit_match.group(1)) if limit_match else 0.0
-    unavailable = bool(UNAVAILABLE_RE.search(text))
+    used_of_match = SUMMARY_USED_OF_RE.search(text)
+    if used_match:
+        used = _to_number(used_match.group(1))
+    elif used_of_match:
+        used = _to_number(used_of_match.group(1))
+    else:
+        used = 0.0
+    if limit_match:
+        limit = _to_number(limit_match.group(1))
+    elif used_of_match:
+        limit = _to_number(used_of_match.group(2))
+    else:
+        limit = 0.0
+    unavailable = bool(UNAVAILABLE_RE.search(text) or SUMMARY_NO_DATA_RE.search(text))
     quota_known = (not unavailable) and limit > 0
+    reset_utc = parse_reset_utc(text)
+    if not reset_utc:
+        resets_m = SUMMARY_RESETS_RE.search(text)
+        if resets_m:
+            reset_utc = _iso_from_datetime(resets_m.group(1))
     sub_status_m = SUB_STATUS_RE.search(text)
     sub_valid_m = SUB_VALID_UNTIL_RE.search(text)
-    rem_dev_m = REMAINING_DEVICES_RE.search(text)
+    sub_section = _subscription_section(text)
+    sub_status = sub_status_m.group(1).strip() if sub_status_m else ""
+    sub_valid_until = _iso_from_seconds(sub_valid_m.group(1)) if sub_valid_m else ""
+    if sub_section:
+        if not sub_status:
+            m = SUMMARY_SUB_STATUS_RE.search(sub_section)
+            if m:
+                sub_status = m.group(1).strip()
+        if not sub_valid_until:
+            m = SUMMARY_SUB_VALID_UNTIL_RE.search(sub_section)
+            if m:
+                sub_valid_until = _iso_from_datetime(m.group(1))
+    rem_dev_m = REMAINING_DEVICES_RE.search(text) or SUMMARY_DEVICES_RE.search(text)
     return {
         "usedGb": used,
         "limitGb": limit,
-        "resetUtc": parse_reset_utc(text),
+        "resetUtc": reset_utc,
         "quotaKnown": quota_known,
-        "subscriptionStatus": sub_status_m.group(1).strip() if sub_status_m else "",
-        "subscriptionValidUntilUtc": _iso_from_seconds(sub_valid_m.group(1)) if sub_valid_m else "",
+        "subscriptionStatus": sub_status,
+        "subscriptionValidUntilUtc": sub_valid_until,
         "remainingDevices": int(rem_dev_m.group(1)) if rem_dev_m else 0,
     }
 
@@ -857,14 +1034,16 @@ def parse_account_get(raw: str) -> dict[str, Any]:
     text = str(raw or "")
     identity = ""
     for line in text.splitlines():
-        if line.lower().startswith("account identity:"):
-            identity = line.split(":", 1)[1].strip()
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower.startswith("account identity:") or lower.startswith("identity:"):
+            identity = stripped.split(":", 1)[1].strip()
             break
     account_set = identity.lower() not in {"", "unset", "none"}
     compact = text.replace(" ", "")
     return {
         "accountSet": account_set,
-        "bandwidthExceeded": "BandwidthExceeded" in compact,
+        "bandwidthExceeded": "BandwidthExceeded" in compact or "bandwidth exceeded" in text.lower(),
     }
 
 

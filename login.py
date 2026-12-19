@@ -3,7 +3,8 @@
 
 The phrase is never accepted from argv or the environment. It is sent to
 nym-vpnd in a gRPC request on the local unix socket and is never placed in a
-process argument. Daemon error text is not returned to the caller.
+process argument. Error details are sanitized so the phrase and account IDs
+are never returned to the caller.
 """
 
 from __future__ import annotations
@@ -59,8 +60,8 @@ def _emit(payload: dict) -> None:
     sys.stdout.write("\n")
 
 
-def run_account_set(phrase: bytes) -> tuple[int, str, str]:
-    return account_rpc.store_account(phrase)
+def run_account_set(phrase: bytes) -> dict:
+    return account_rpc.store_account_result(phrase)
 
 
 def _set_from_buffer(buf: bytearray) -> int:
@@ -68,18 +69,49 @@ def _set_from_buffer(buf: bytearray) -> int:
     try:
         phrase = bytes(normalized)
         if not is_mnemonic_shape(phrase):
-            _emit({"ok": False, "error": "Invalid recovery phrase"})
+            _emit(
+                {
+                    "ok": False,
+                    "kind": "invalid_phrase",
+                    "error": "Invalid recovery phrase",
+                    "detail": "Expected 12 or 24 lowercase words",
+                }
+            )
             return 1
-        code, out, err = run_account_set(phrase)
+        result = run_account_set(phrase)
+        if isinstance(result, dict):
+            if result.get("ok") is True:
+                _emit({"ok": True})
+                return 0
+            kind = str(result.get("kind") or "error")
+            error = account_rpc.sanitize_detail(str(result.get("error") or "Could not save account"), phrase)
+            detail = account_rpc.sanitize_detail(str(result.get("detail") or ""), phrase)
+            _emit(
+                {
+                    "ok": False,
+                    "kind": kind,
+                    "error": error or "Could not save account",
+                    "detail": detail,
+                }
+            )
+            return 1
+        # Legacy 3-tuple (code, out, err) fallback
+        code, out, err = result
         if code == 0:
             _emit({"ok": True})
             return 0
         safe = sanitize_output(f"{out}\n{err}", phrase)
+        detail = account_rpc.sanitize_detail(err or out, phrase)
         if err == "Invalid recovery phrase":
+            kind = "invalid_phrase"
             message = err
+            detail = ""
         else:
             message = classify_error(safe)
-        _emit({"ok": False, "error": message})
+            kind = "invalid_phrase" if message == "Invalid recovery phrase" else "error"
+            if kind == "invalid_phrase":
+                detail = ""
+        _emit({"ok": False, "kind": kind, "error": message, "detail": detail})
         return 1
     finally:
         wipe(normalized)
