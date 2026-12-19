@@ -435,15 +435,19 @@ class SyncTests(unittest.TestCase):
             p_mismatch = make_proc(15, "otherproc", [str(nb)])
             p_symlink = make_proc(16, "netbird", [str(nb_link)])
 
+            nb_resolved = nb.resolve()
+            long_bin_resolved = long_bin.resolve()
+            writable_resolved = writable.resolve()
+            root_paths = {p_root, p_trunc, p_rel, p_writable, p_mismatch, p_symlink, nb_resolved, long_bin_resolved}
             orig_stat = Path.stat
 
             def fake_stat(self, *args, **kwargs):
                 st = orig_stat(self, *args, **kwargs)
                 if self == p_nonroot:
                     return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 1000, 1000, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
-                if self == writable.resolve():
+                if self == writable_resolved:
                     return os.stat_result((0o100775, st.st_ino, st.st_dev, st.st_nlink, 0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
-                if self in {p_root, p_trunc, p_rel, p_writable, p_mismatch, p_symlink, nb.resolve(), long_bin.resolve()}:
+                if self in root_paths:
                     mode = st.st_mode & ~0o022
                     return os.stat_result((mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
                 return st
