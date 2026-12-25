@@ -460,6 +460,66 @@ function testSplitCatalogAndFiltering() {
   assert.strictEqual(Model.canQuickAddSplitQuery("/usr/bin/nym-vpnd", []), "")
   assert.strictEqual(Model.splitSummaryText(false, ["ssh", "/usr/bin/netbird"], []), "Off · 1 saved")
   assert.strictEqual(Model.splitSummaryText(true, ["/usr/bin/brave-origin"], [{ name: "/usr/bin/brave-origin", pids: [1, 2] }]), "1 Direct · 2 bypassed")
+  assert.strictEqual(Model.splitSummaryText(true, [], [], 0, true), "Reset needed")
+  assert.strictEqual(Model.splitSummaryText(true, ["/usr/bin/ssh"], [], 2, true), "1 Direct · reset needed")
+  assert.strictEqual(Model.splitSummaryText(false, [], [], 2, true), "Off · reset needed")
+  assert.strictEqual(Model.splitSummaryText(true, [], [], 2, false), "2 external active")
+  assert.strictEqual(Model.splitSummaryText(true, ["/usr/bin/ssh"], [], 1, false), "1 Direct · +1 external")
+  assert.strictEqual(Model.splitSummaryText(false, [], [], 2, false), "Off · 2 active")
+}
+
+function testLegacySplitMigrationHelpers() {
+  assert.deepStrictEqual(
+    Model.findLegacySplitRules(["Firefox", "firefox", "/usr/bin/ssh", "/usr/bin/nym-vpnd", "nym-vpnd", "brave-origin", "", null]),
+    ["firefox", "brave-origin"]
+  )
+  assert.deepStrictEqual(
+    Model.findLegacySplitRules("firefox /usr/bin/ssh steam"),
+    ["firefox", "steam"]
+  )
+  assert.deepStrictEqual(
+    Model.asUnmanagedExcluded([
+      { pid: 202, name: "brave", exe: "/opt/brave/brave" },
+      { pid: 101, name: "curl", exe: "/usr/bin/curl" },
+      { pid: 101, name: "dup", exe: "" },
+      { pid: 0, name: "bad", exe: "" },
+      null
+    ]),
+    [
+      { pid: 101, name: "curl", exe: "/usr/bin/curl" },
+      { pid: 202, name: "brave", exe: "/opt/brave/brave" }
+    ]
+  )
+  const getParsed = Model.parseSplitGet(JSON.stringify({
+    ok: true,
+    supported: true,
+    excludedPids: [42, "43", 0, -1],
+    hasStateFile: false,
+    legacyPending: true
+  }))
+  assert.deepStrictEqual(getParsed, {
+    ok: true,
+    supported: true,
+    excludedPids: [42, 43],
+    excludedCount: 2,
+    hasStateFile: false,
+    legacyPending: true
+  })
+  const syncParsed = Model.parseSplitSync(JSON.stringify({
+    ok: true,
+    supported: true,
+    names: [],
+    attached: [],
+    unmanagedExcluded: [{ pid: 99, name: "brave", exe: "/opt/brave/brave" }],
+    legacyStateDetected: true,
+    legacyRemoved: [101]
+  }))
+  assert.strictEqual(syncParsed.valid, true)
+  assert.strictEqual(syncParsed.legacyStateDetected, true)
+  assert.deepStrictEqual(syncParsed.legacyRemoved, [101])
+  assert.deepStrictEqual(syncParsed.unmanagedExcluded, [{ pid: 99, name: "brave", exe: "/opt/brave/brave" }])
+  assert.strictEqual(Model.parseSplitSync("").valid, false)
+  assert.strictEqual(Model.parseSplitSync("not json").valid, false)
 }
 
 function testValidators() {
@@ -558,6 +618,7 @@ testProcessNamesSurvivesJson()
 testProcessNamesAcceptsAbsolutePaths()
 testParseSplitSync()
 testSplitRulesPathOnly()
+testLegacySplitMigrationHelpers()
 testParseSplitSyncJunk()
 testParseRunningProcesses()
 testProcessOptions()

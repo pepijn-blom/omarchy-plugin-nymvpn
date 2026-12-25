@@ -23,6 +23,7 @@ Item {
   signal toggleMasterRequested(bool enabled)
   signal addRuleRequested(string rule)
   signal removeRuleRequested(string rule)
+  signal resetExclusionsRequested()
   signal focusCatcherRequested()
 
   readonly property bool editorActive: searchField.activeFocus
@@ -44,6 +45,44 @@ Item {
   readonly property var visibleItems: Model.filterSplitCatalog(catalog, activeTab, searchQuery)
   readonly property string quickAddRule: Model.canQuickAddSplitQuery(searchQuery, splitNames)
   readonly property int directCount: splitNames ? splitNames.length : 0
+  readonly property var legacyRules: (nym && Array.isArray(nym.splitLegacyRules)) ? nym.splitLegacyRules : []
+  readonly property var unmanagedExcluded: (nym && Array.isArray(nym.splitUnmanagedExcluded)) ? nym.splitUnmanagedExcluded : []
+  readonly property bool needsReset: nym ? nym.splitMigrationNeedsReset === true : false
+
+  function formatUnmanagedList() {
+    var shown = []
+    var maxItems = 3
+    for (var i = 0; i < unmanagedExcluded.length && i < maxItems; i++) {
+      var row = unmanagedExcluded[i]
+      if (!row) continue
+      if (row.name && row.name !== "") shown.push(row.name + " (PID " + row.pid + ")")
+      else shown.push("PID " + row.pid)
+    }
+    if (shown.length === 0) return ""
+    var suffix = unmanagedExcluded.length > maxItems ? ", +" + (unmanagedExcluded.length - maxItems) + " more" : ""
+    return shown.join(", ") + suffix
+  }
+
+  function resetBannerBody() {
+    var count = unmanagedExcluded.length
+    var countText = count === 1 ? "1 process exclusion remains" : (count + " process exclusions remain")
+    var parts = []
+    if (legacyRules.length > 0) {
+      parts.push("Dropped legacy rules (" + legacyRules.join(", ") + ").")
+    }
+    if (count > 0) {
+      var detail = formatUnmanagedList()
+      parts.push(countText + " active in NymVPN outside your saved rules" + (detail !== "" ? ": " + detail + "." : "."))
+    } else if (needsReset) {
+      parts.push("Previous split-tunnel state could not be verified against the daemon.")
+    }
+    if (root.splitEnabled && root.directCount > 0) {
+      parts.push("Reset clears active daemon exclusions and reapplies saved path rules.")
+    } else {
+      parts.push("Reset clears active daemon exclusions to match this view.")
+    }
+    return parts.join(" ")
+  }
 
   function resetView() {
     infoOpen = false
@@ -309,6 +348,61 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
+        }
+      }
+    }
+
+    // Visible warning banner when legacy rules were dropped or external daemon exclusions remain active
+    BorderSurface {
+      visible: root.needsReset || root.unmanagedExcluded.length > 0
+      Layout.fillWidth: true
+      implicitHeight: resetBannerCol.implicitHeight + Style.space(16)
+      radius: Style.cornerRadius
+      color: Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.14)
+      borderSpec: Border.controlSpec("normal", root.foreground, root.urgent)
+
+      ColumnLayout {
+        id: resetBannerCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: parent.borderLeft + Style.spacing.rowPaddingX
+        anchors.rightMargin: parent.borderRight + Style.spacing.rowPaddingX
+        spacing: Style.space(6)
+
+        Text {
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          text: root.legacyRules.length > 0 ? "Legacy exclusions need reset" : (root.needsReset ? "Daemon exclusions need reset" : "External exclusions active")
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+
+        Text {
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          text: root.resetBannerBody()
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+          lineHeight: 1.25
+        }
+
+        Row {
+          Layout.alignment: Qt.AlignRight
+
+          Button {
+            text: (nym && nym.splitSyncing) ? "Resetting…" : "Reset exclusions"
+            enabled: !(nym && nym.splitSyncing)
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            foreground: root.foreground
+            bordered: true
+            onClicked: root.resetExclusionsRequested()
+          }
         }
       }
     }

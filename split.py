@@ -640,13 +640,13 @@ def _read_proc_starttime(proc_dir: Path) -> str:
     return ""
 
 
-def _load_managed_pids(state_path: Path) -> dict[int, str]:
+def _load_managed_state(state_path: Path) -> tuple[dict[int, str], bool]:
     try:
         raw = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return {}
+        return {}, False
     if not isinstance(raw, dict):
-        return {}
+        return {}, False
     pids_obj = raw.get("pids")
     out: dict[int, str] = {}
     if isinstance(pids_obj, dict):
@@ -667,10 +667,20 @@ def _load_managed_pids(state_path: Path) -> dict[int, str]:
                 continue
             if pid > 0:
                 out[pid] = ""
-    return out
+    return out, bool(raw.get("legacyPending") is True)
 
 
-def _save_managed_pids(state_path: Path, managed: dict[int, str]) -> None:
+def _load_managed_pids(state_path: Path) -> dict[int, str]:
+    managed, _legacy_pending = _load_managed_state(state_path)
+    return managed
+
+
+def _save_managed_pids(
+    state_path: Path,
+    managed: dict[int, str],
+    *,
+    legacy_pending: bool = False,
+) -> None:
     try:
         state_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -679,7 +689,10 @@ def _save_managed_pids(state_path: Path, managed: dict[int, str]) -> None:
     fd = _open_exclusive(tmp, mode=0o600)
     if fd is None:
         return
-    payload = json.dumps({"pids": {str(pid): st for pid, st in sorted(managed.items())}}).encode("utf-8")
+    data: dict[str, Any] = {"pids": {str(pid): st for pid, st in sorted(managed.items())}}
+    if legacy_pending:
+        data["legacyPending"] = True
+    payload = json.dumps(data).encode("utf-8")
     try:
         os.write(fd, payload)
     except OSError:
@@ -799,12 +812,60 @@ def sync_wrappers(
     return installed
 
 
+def legacy_pids(processes: list[dict[str, Any]], legacy_names: list[str] | None) -> set[int]:
+    legacy = {
+        name
+        for name in normalize_names(legacy_names)
+        if not name.startswith("/") and not is_skipped_name(name)
+    }
+    if not legacy:
+        return set()
+    matched: set[int] = set()
+    for proc in processes or []:
+        comm = str(proc.get("comm") or "").strip()
+        exe = str(proc.get("exe") or "").strip()
+        exe_clean = exe[:-10] if exe.endswith(" (deleted)") else exe
+        candidates = {
+            normalize_name(comm),
+            normalize_name(Path(exe).name) if exe else "",
+            normalize_name(Path(exe_clean).name) if exe_clean else "",
+        }
+        candidates.discard("")
+        if candidates & legacy:
+            matched.update(int(pid) for pid in proc.get("pids") or [])
+    return matched
+
+
+def unmanaged_excluded_rows(
+    processes: list[dict[str, Any]],
+    excluded_pids: set[int],
+    wanted: set[int],
+) -> list[dict[str, Any]]:
+    by_pid: dict[int, dict[str, Any]] = {}
+    for proc in processes or []:
+        name = str(proc.get("name") or "")
+        exe = str(proc.get("exe") or "")
+        for pid in proc.get("pids") or []:
+            by_pid[int(pid)] = {"name": name, "exe": exe}
+    rows: list[dict[str, Any]] = []
+    for pid in sorted(excluded_pids - wanted):
+        info = by_pid.get(pid) or {"name": "", "exe": ""}
+        rows.append({"pid": pid, "name": info["name"], "exe": info["exe"]})
+    return rows
+
+
 def sync_excludes(
     names: list[str],
     proc_root: str | Path | None = None,
     state_path: str | Path | None = None,
+    legacy_names: list[str] | None = None,
 ) -> dict[str, Any]:
     clean = normalize_rules(names)
+    legacy = [
+        name
+        for name in normalize_names(legacy_names)
+        if not name.startswith("/") and not is_skipped_name(name)
+    ]
     code, out, err = run_vpnc(["split-tunnel", "get"])
     combined = _combined(out, err)
     if code == 127:
@@ -813,27 +874,56 @@ def sync_excludes(
             "supported": False,
             "names": clean,
             "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
             "error": "nym-vpnc not found",
         }
     if "not supported" in combined.lower():
-        return {"ok": True, "supported": False, "names": clean, "attached": []}
+        return {
+            "ok": True,
+            "supported": False,
+            "names": clean,
+            "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
+        }
     if code != 0:
         return {
             "ok": False,
             "supported": True,
             "names": clean,
             "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
             "error": "Could not query split-tunnel",
         }
     root = Path(proc_root or "/proc")
     s_path = Path(state_path) if state_path else default_state_path()
+    had_state_file = s_path.exists()
     processes = scan_proc(proc_root)
-    _ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
+    ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
+    if ex_code != 0:
+        return {
+            "ok": False,
+            "supported": True,
+            "names": clean,
+            "attached": attached_for(processes, clean),
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
+            "wrappers": sync_wrappers(clean),
+            "error": "Could not query excluded processes",
+        }
     excluded = parse_excluded_processes(_combined(ex_out, ex_err))
     excluded_set = {int(pid) for pid in excluded}
-    managed_map = _load_managed_pids(s_path)
+    managed_map, prev_legacy_pending = _load_managed_state(s_path)
     active_managed = _active_managed_set(managed_map, excluded_set, root)
-    add, remove = sync_delta(processes, clean, excluded, managed=active_managed)
+    wanted = wanted_pids(processes, clean)
+    legacy_remove = (excluded_set & legacy_pids(processes, legacy)) - wanted if legacy else set()
+    add, remove = sync_delta(processes, clean, excluded, managed=active_managed | legacy_remove)
     errors: list[str] = []
     added_ok: set[int] = set()
     removed_ok: set[int] = set()
@@ -849,29 +939,28 @@ def sync_excludes(
             removed_ok.add(pid)
         else:
             errors.append(f"remove-process {pid}: {(err or '').strip() or 'failed'}")
-    wanted = wanted_pids(processes, clean)
     next_pids = (wanted & (excluded_set | added_ok)) | ((active_managed - removed_ok) & excluded_set)
     next_managed = {
         pid: (managed_map.get(pid) or _read_proc_starttime(root / str(pid)))
         for pid in sorted(next_pids)
     }
-    _save_managed_pids(s_path, next_managed)
-    if errors:
-        return {
-            "ok": False,
-            "supported": True,
-            "names": clean,
-            "attached": attached_for(processes, clean),
-            "wrappers": sync_wrappers(clean),
-            "error": "; ".join(errors),
-        }
-    return {
-        "ok": True,
+    remaining_excluded = (excluded_set - removed_ok) | added_ok
+    unmanaged = unmanaged_excluded_rows(processes, remaining_excluded, wanted)
+    legacy_pending = (not had_state_file or prev_legacy_pending or bool(legacy)) and bool(unmanaged)
+    _save_managed_pids(s_path, next_managed, legacy_pending=legacy_pending)
+    payload: dict[str, Any] = {
+        "ok": not errors,
         "supported": True,
         "names": clean,
         "attached": attached_for(processes, clean),
+        "unmanagedExcluded": unmanaged,
+        "legacyStateDetected": legacy_pending,
+        "legacyRemoved": sorted(legacy_remove & removed_ok),
         "wrappers": sync_wrappers(clean),
     }
+    if errors:
+        payload["error"] = "; ".join(errors)
+    return payload
 
 
 def _unwrap_exec_tokens(exec_value: str) -> list[str]:
@@ -1040,6 +1129,9 @@ def clear_excludes(state_path: str | Path | None = None) -> dict[str, Any]:
             "supported": False,
             "names": [],
             "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
             "wrappers": sync_wrappers([]),
             "error": "nym-vpnc not found",
         }
@@ -1049,32 +1141,68 @@ def clear_excludes(state_path: str | Path | None = None) -> dict[str, Any]:
             "supported": False,
             "names": [],
             "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
             "wrappers": sync_wrappers([]),
+        }
+    if code != 0:
+        return {
+            "ok": False,
+            "supported": True,
+            "names": [],
+            "attached": [],
+            "unmanagedExcluded": [],
+            "legacyStateDetected": False,
+            "legacyRemoved": [],
+            "wrappers": sync_wrappers([]),
+            "error": "Could not query split-tunnel",
         }
 
     clear_code, _c_out, c_err = run_vpnc(["split-tunnel", "clear-processes"])
     if clear_code != 0:
-        _ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
-        errors: list[str] = []
-        for pid in parse_excluded_processes(_combined(ex_out, ex_err)):
-            rc, _o, e = run_vpnc(["split-tunnel", "remove-process", str(pid)])
-            if rc != 0:
-                errors.append(f"remove-process {pid}: {(e or '').strip() or 'failed'}")
-        if errors:
+        ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
+        if ex_code != 0:
             return {
                 "ok": False,
                 "supported": True,
                 "names": [],
                 "attached": [],
+                "unmanagedExcluded": [],
+                "legacyStateDetected": False,
+                "legacyRemoved": [],
+                "wrappers": sync_wrappers([]),
+                "error": (c_err or "").strip() or (ex_err or "").strip() or "Could not clear split-tunnel exclusions",
+            }
+        errors: list[str] = []
+        failed_pids: set[int] = set()
+        for pid in parse_excluded_processes(_combined(ex_out, ex_err)):
+            rc, _o, e = run_vpnc(["split-tunnel", "remove-process", str(pid)])
+            if rc != 0:
+                failed_pids.add(pid)
+                errors.append(f"remove-process {pid}: {(e or '').strip() or 'failed'}")
+        if errors:
+            processes = scan_proc()
+            return {
+                "ok": False,
+                "supported": True,
+                "names": [],
+                "attached": [],
+                "unmanagedExcluded": unmanaged_excluded_rows(processes, failed_pids, set()),
+                "legacyStateDetected": True,
+                "legacyRemoved": [],
                 "wrappers": sync_wrappers([]),
                 "error": "; ".join(errors) or (c_err or "").strip(),
             }
-    _save_managed_pids(s_path, {})
+    _save_managed_pids(s_path, {}, legacy_pending=False)
     return {
         "ok": True,
         "supported": True,
         "names": [],
         "attached": [],
+        "unmanagedExcluded": [],
+        "legacyStateDetected": False,
+        "legacyRemoved": [],
         "wrappers": sync_wrappers([]),
     }
 
@@ -1085,7 +1213,13 @@ def _emit(payload: dict[str, Any]) -> None:
 
 
 def _parse_exclude_args(args: list[str]) -> list[str]:
+    names, _legacy = _parse_sync_args(args)
+    return names
+
+
+def _parse_sync_args(args: list[str]) -> tuple[list[str], list[str]]:
     names: list[str] = []
+    legacy: list[str] = []
     i = 0
     while i < len(args):
         token = args[i]
@@ -1097,14 +1231,22 @@ def _parse_exclude_args(args: list[str]) -> list[str]:
             names.append(token[10:])
             i += 1
             continue
+        if token == "--legacy-exclude" and i + 1 < len(args):
+            legacy.append(args[i + 1])
+            i += 2
+            continue
+        if token.startswith("--legacy-exclude=") and len(token) > 17:
+            legacy.append(token[17:])
+            i += 1
+            continue
         i += 1
-    return names
+    return names, legacy
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
-        _emit({"ok": False, "error": "Usage: split.py list-running | list-apps | get | clear | sync [--exclude NAME]..."})
+        _emit({"ok": False, "error": "Usage: split.py list-running | list-apps | get | clear | sync [--exclude PATH]... [--legacy-exclude NAME]..."})
         return 2
     command = args[0]
     if command == "list-running":
@@ -1120,16 +1262,40 @@ def main(argv: list[str] | None = None) -> int:
     if command == "get":
         code, out, err = run_vpnc(["split-tunnel", "get"])
         combined = _combined(out, err)
+        s_path = default_state_path()
+        has_state_file = s_path.exists()
+        _managed, legacy_pending = _load_managed_state(s_path)
         if "not supported" in combined.lower():
-            _emit({"ok": True, "supported": False})
+            _emit({
+                "ok": True,
+                "supported": False,
+                "excludedPids": [],
+                "excludedCount": 0,
+                "hasStateFile": has_state_file,
+                "legacyPending": False,
+            })
             return 0
         if code == 0:
-            _emit({"ok": True, "supported": parse_split_get(combined).get("supported") is True})
+            supported = parse_split_get(combined).get("supported") is True
+            excluded_pids: list[int] = []
+            if supported:
+                ex_code, ex_out, ex_err = run_vpnc(["split-tunnel", "excluded-processes"])
+                if ex_code == 0:
+                    excluded_pids = parse_excluded_processes(_combined(ex_out, ex_err))
+            _emit({
+                "ok": True,
+                "supported": supported,
+                "excludedPids": excluded_pids,
+                "excludedCount": len(excluded_pids),
+                "hasStateFile": has_state_file,
+                "legacyPending": legacy_pending,
+            })
             return 0
         _emit({"ok": False, "supported": True, "error": "Could not query split-tunnel"})
         return 1
     if command == "sync":
-        payload = sync_excludes(_parse_exclude_args(args[1:]))
+        names, legacy = _parse_sync_args(args[1:])
+        payload = sync_excludes(names, legacy_names=legacy) if legacy else sync_excludes(names)
         _emit(payload)
         return 0 if payload.get("ok") else 1
     _emit({"ok": False, "error": "Unknown command"})

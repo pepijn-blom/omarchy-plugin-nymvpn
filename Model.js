@@ -212,6 +212,41 @@ function asSplitRules(value) {
   return rows
 }
 
+function findLegacySplitRules(value) {
+  var names = asProcessNames(value)
+  var rows = []
+  var seen = {}
+  for (var i = 0; i < names.length; i++) {
+    var norm = names[i]
+    if (norm === "" || norm.charAt(0) === "/") continue
+    if (norm === "nym-vpnd" || norm === "nym-vpnc" || norm === "nym-exclude") continue
+    if (seen[norm]) continue
+    seen[norm] = true
+    rows.push(norm)
+  }
+  return rows
+}
+
+function asUnmanagedExcluded(value) {
+  if (!Array.isArray(value)) return []
+  var rows = []
+  var seen = {}
+  for (var i = 0; i < value.length; i++) {
+    var row = value[i]
+    if (!row || typeof row !== "object") continue
+    var pid = Math.round(Number(row.pid))
+    if (!isFinite(pid) || pid <= 0 || seen[pid]) continue
+    seen[pid] = true
+    rows.push({
+      pid: pid,
+      name: asString(row.name, ""),
+      exe: asString(row.exe, "")
+    })
+  }
+  rows.sort(function(a, b) { return a.pid - b.pid })
+  return rows
+}
+
 function asPids(value) {
   if (!Array.isArray(value)) return []
   var rows = []
@@ -522,18 +557,43 @@ function reconcileDesired(desired, running, connecting) {
   return -1
 }
 
+function parseSplitGet(raw) {
+  var failed = { ok: false, supported: true, excludedPids: [], excludedCount: 0, hasStateFile: true, legacyPending: false }
+  var text = String(raw || "").trim()
+  if (text === "") return failed
+  try {
+    var parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== "object") return failed
+    var pids = asPids(parsed.excludedPids)
+    return {
+      ok: parsed.ok === true,
+      supported: parsed.supported === true,
+      excludedPids: pids,
+      excludedCount: pids.length,
+      hasStateFile: parsed.hasStateFile !== false,
+      legacyPending: parsed.legacyPending === true
+    }
+  } catch (e) {
+    return failed
+  }
+}
+
 function parseSplitSync(raw) {
-  var failed = { ok: false, supported: false, names: [], attached: [] }
+  var failed = { valid: false, ok: false, supported: false, names: [], attached: [], unmanagedExcluded: [], legacyStateDetected: false, legacyRemoved: [] }
   var text = String(raw || "").trim()
   if (text === "") return failed
   try {
     var parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== "object") return failed
     return {
+      valid: true,
       ok: parsed.ok !== false,
       supported: parsed.supported === true,
       names: asSplitRules(parsed.names),
-      attached: asAttached(parsed.attached)
+      attached: asAttached(parsed.attached),
+      unmanagedExcluded: asUnmanagedExcluded(parsed.unmanagedExcluded),
+      legacyStateDetected: parsed.legacyStateDetected === true,
+      legacyRemoved: asPids(parsed.legacyRemoved)
     }
   } catch (e) {
     return failed
@@ -991,16 +1051,27 @@ function canQuickAddSplitQuery(query, excludedNames) {
   return rule
 }
 
-function splitSummaryText(enabled, excludedNames, attached) {
+function splitSummaryText(enabled, excludedNames, attached, unmanagedCount, needsReset) {
   var rules = asSplitRules(excludedNames)
+  var ext = Math.max(0, Math.round(asNumber(unmanagedCount, 0)))
+  if (needsReset === true) {
+    if (enabled === false) return "Off · reset needed"
+    return rules.length > 0 ? (rules.length + " Direct · reset needed") : "Reset needed"
+  }
   if (enabled === false) {
+    if (ext > 0) return "Off · " + ext + " active"
     return rules.length > 0 ? ("Off · " + rules.length + " saved") : "Off"
   }
-  if (rules.length === 0) return "All apps via NymVPN"
+  if (rules.length === 0) {
+    return ext > 0 ? (ext + " external active") : "All apps via NymVPN"
+  }
   var attachedRows = asAttached(attached)
   var totalPids = 0
   for (var i = 0; i < attachedRows.length; i++) {
     totalPids += attachedRows[i].pids.length
+  }
+  if (ext > 0) {
+    return rules.length + " Direct · +" + ext + " external"
   }
   if (totalPids > 0) {
     return rules.length + " Direct · " + totalPids + " bypassed"
@@ -1058,6 +1129,9 @@ if (typeof module !== "undefined") {
     asProcessNames: asProcessNames,
     asSplitRule: asSplitRule,
     asSplitRules: asSplitRules,
+    findLegacySplitRules: findLegacySplitRules,
+    asUnmanagedExcluded: asUnmanagedExcluded,
+    parseSplitGet: parseSplitGet,
     parseSplitSync: parseSplitSync,
     parseRunningProcesses: parseRunningProcesses,
     processOptions: processOptions,

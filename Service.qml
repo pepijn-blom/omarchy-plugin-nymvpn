@@ -86,11 +86,20 @@ Item {
   property bool splitEnabled: true
   property var splitAttached: []
   property var splitWrappers: []
+  property var splitLegacyRules: []
+  property var splitUnmanagedExcluded: []
+  property bool splitMigrationNeedsReset: false
   property var runningProcesses: []
   property var desktopApps: []
   property var _splitPending: null
+  property bool _splitPendingClear: false
+  property bool _splitClearing: false
+  property bool _splitReconcilingLegacy: false
+  property bool _splitReconciled: false
   readonly property bool splitSyncing: splitSyncProcess.running
   readonly property bool appsLoading: desktopAppsProcess.running
+
+  signal splitLegacyRulesCleared(var rules)
 
   property bool loggingIn: false
 
@@ -833,6 +842,18 @@ Item {
     runAction(["nym-vpnc", "gateway", "set", "--entry-country", value])
   }
 
+  function _loadSplitSettings() {
+    var rawSplit = settings ? settings.splitExclude : []
+    splitExclude = Model.asSplitRules(rawSplit)
+    var foundLegacy = Model.findLegacySplitRules(rawSplit)
+    if (foundLegacy.length > 0) {
+      splitLegacyRules = foundLegacy
+      splitMigrationNeedsReset = true
+      _splitReconciled = false
+    }
+    splitEnabled = setting("splitEnabled", true) !== false
+  }
+
   function setSplitExclude(names) {
     splitExclude = Model.asSplitRules(names)
   }
@@ -843,18 +864,27 @@ Item {
     if (!installed || splitPath === "") return
     if (!on) {
       clearSplit()
-    } else if (splitExclude.length > 0) {
+    } else if (splitExclude.length > 0 || splitLegacyRules.length > 0 || splitUnmanagedExcluded.length > 0 || splitMigrationNeedsReset) {
       syncSplit()
     }
+  }
+
+  function resetSplitExclusions() {
+    _splitReconciled = true
+    clearSplit()
   }
 
   function clearSplit() {
     if (!installed || splitPath === "") return
     if (splitSyncProcess.running) {
       _splitPending = []
+      _splitPendingClear = true
       return
     }
     _splitPending = null
+    _splitPendingClear = false
+    _splitClearing = true
+    _splitReconcilingLegacy = false
     _splitSyncOutput = ""
     splitSyncProcess.command = ["python3", splitPath, "clear"]
     splitSyncProcess.running = true
@@ -868,14 +898,23 @@ Item {
     }
     var list = names !== undefined ? Model.asSplitRules(names) : splitExclude
     if (splitSyncProcess.running) {
-      _splitPending = list
+      if (!_splitPendingClear) {
+        _splitPending = list
+      }
       return
     }
     _splitPending = null
+    _splitPendingClear = false
+    _splitClearing = false
+    _splitReconcilingLegacy = splitLegacyRules.length > 0
     var command = ["python3", splitPath, "sync"]
     for (var i = 0; i < list.length; i++) {
       command.push("--exclude")
       command.push(list[i])
+    }
+    for (var j = 0; j < splitLegacyRules.length; j++) {
+      command.push("--legacy-exclude")
+      command.push(splitLegacyRules[j])
     }
     _splitSyncOutput = ""
     splitSyncProcess.command = command
@@ -1101,10 +1140,16 @@ Item {
       if (root.installed && root.daemon) {
         root.ensureListen()
         root.probeSplit()
+        if (root.splitLegacyRules.length > 0 && root.splitEnabled && !root._splitReconciled && !splitSyncProcess.running && !splitGetProcess.running) {
+          root._splitReconciled = true
+          root.syncSplit()
+        }
       } else {
         root._splitProbed = false
+        root._splitReconciled = false
         root.splitSupported = true
         root.splitAttached = []
+        root.splitUnmanagedExcluded = []
         root.runningProcesses = []
       }
     }
@@ -1259,7 +1304,7 @@ Item {
     }
   }
 
-  onRunningChanged: if (running && splitEnabled && splitExclude.length > 0) syncSplit()
+  onRunningChanged: if (running && splitEnabled && (splitExclude.length > 0 || splitLegacyRules.length > 0 || splitUnmanagedExcluded.length > 0 || splitMigrationNeedsReset)) syncSplit()
 
   Timer {
     id: splitSyncTimer
@@ -1276,18 +1321,62 @@ Item {
     stdout: StdioCollector { id: splitSyncStdout; waitForEnd: true; onStreamFinished: root._splitSyncOutput = text }
     onExited: function() {
       var stdout = String(splitSyncStdout.text || root._splitSyncOutput || "")
+      var wasClear = root._splitClearing
+      var wasLegacy = root._splitReconcilingLegacy
+      root._splitClearing = false
+      root._splitReconcilingLegacy = false
       var parsed = Model.parseSplitSync(stdout)
-      if (parsed.supported === true || parsed.supported === false) root.splitSupported = parsed.supported
-      if (parsed.ok) root.splitAttached = parsed.attached
-      else if (!parsed.supported) root.splitAttached = []
+      if (parsed.valid) {
+        if (parsed.ok && parsed.supported === false) {
+          root.splitSupported = false
+          root.splitAttached = []
+          root.splitUnmanagedExcluded = []
+          root.splitMigrationNeedsReset = false
+        } else {
+          if (parsed.supported === true) root.splitSupported = true
+          if (parsed.ok) {
+            root.splitAttached = parsed.attached
+            root.splitUnmanagedExcluded = parsed.unmanagedExcluded
+            if (wasClear) {
+              root.splitMigrationNeedsReset = false
+              if (root.splitLegacyRules.length > 0) {
+                var clearedRules = root.splitExclude.slice()
+                root.splitLegacyRules = []
+                root.splitLegacyRulesCleared(clearedRules)
+              }
+              if (root.splitEnabled && root.splitExclude.length > 0 && root._splitPending === null) {
+                Qt.callLater(function() { root.syncSplit() })
+              }
+            } else if (wasLegacy) {
+              if (parsed.unmanagedExcluded.length === 0) {
+                var cleanedRules = root.splitExclude.slice()
+                root.splitLegacyRules = []
+                root.splitMigrationNeedsReset = false
+                root.splitLegacyRulesCleared(cleanedRules)
+              } else {
+                root.splitMigrationNeedsReset = true
+              }
+            } else if (parsed.legacyStateDetected && parsed.unmanagedExcluded.length > 0) {
+              root.splitMigrationNeedsReset = true
+            } else if (parsed.unmanagedExcluded.length === 0 && root.splitLegacyRules.length === 0) {
+              root.splitMigrationNeedsReset = false
+            }
+          } else if (parsed.unmanagedExcluded.length > 0) {
+            root.splitUnmanagedExcluded = parsed.unmanagedExcluded
+            if (wasLegacy || parsed.legacyStateDetected) root.splitMigrationNeedsReset = true
+          }
+        }
+      }
       try {
         var rawObj = JSON.parse(stdout)
         if (rawObj && Array.isArray(rawObj.wrappers)) root.splitWrappers = Model.asProcessNames(rawObj.wrappers)
       } catch (e) {}
       if (root._splitPending !== null) {
         var nextPending = root._splitPending
+        var wantClear = !root.splitEnabled || root._splitPendingClear
         root._splitPending = null
-        if (!root.splitEnabled) Qt.callLater(function() { root.clearSplit() })
+        root._splitPendingClear = false
+        if (wantClear) Qt.callLater(function() { root.clearSplit() })
         else Qt.callLater(function() { root.syncSplit(nextPending) })
       }
     }
@@ -1365,25 +1454,34 @@ Item {
     stdout: StdioCollector { id: splitGetStdout; waitForEnd: true; onStreamFinished: root._splitGetOutput = text }
     onExited: function() {
       var stdout = String(splitGetStdout.text || root._splitGetOutput || "").trim()
-      var parsed = null
-      try {
-        parsed = JSON.parse(stdout)
-      } catch (e) {
-        parsed = null
+      var parsed = Model.parseSplitGet(stdout)
+      root.splitSupported = parsed.supported
+      if (parsed.ok && parsed.supported && !root._splitReconciled) {
+        var daemonPids = parsed.excludedPids || []
+        if (root.splitEnabled && (root.splitLegacyRules.length > 0 || daemonPids.length > 0 || !parsed.hasStateFile || parsed.legacyPending)) {
+          root._splitReconciled = true
+          Qt.callLater(function() { root.syncSplit() })
+        } else if (!root.splitEnabled && (root.splitLegacyRules.length > 0 || daemonPids.length > 0 || parsed.legacyPending)) {
+          root._splitReconciled = true
+          var placeholders = []
+          for (var i = 0; i < daemonPids.length; i++) {
+            placeholders.push({ pid: daemonPids[i], name: "", exe: "" })
+          }
+          root.splitUnmanagedExcluded = placeholders
+          root.splitMigrationNeedsReset = (root.splitLegacyRules.length > 0 || !parsed.hasStateFile || parsed.legacyPending)
+        } else {
+          root._splitReconciled = true
+        }
       }
-      if (parsed && typeof parsed === "object" && parsed.supported === false) root.splitSupported = false
-      else if (parsed && parsed.supported === true) root.splitSupported = true
     }
   }
 
   Component.onCompleted: {
-    splitExclude = Model.asSplitRules(settings ? settings.splitExclude : [])
-    splitEnabled = setting("splitEnabled", true) !== false
+    _loadSplitSettings()
   }
 
   onSettingsChanged: {
-    splitExclude = Model.asSplitRules(settings ? settings.splitExclude : [])
-    splitEnabled = setting("splitEnabled", true) !== false
+    _loadSplitSettings()
     if (installed && daemon) refresh()
   }
 }

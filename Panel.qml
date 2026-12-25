@@ -461,7 +461,7 @@ Panel {
       if (!pendingLoginFocus) cursorActive = false
       nym.refresh(true)
       nym.listRunning()
-      if (nym.splitEnabled && root.splitNames.length > 0) nym.syncSplit()
+      if (nym.splitEnabled && (root.splitNames.length > 0 || nym.splitLegacyRules.length > 0 || nym.splitUnmanagedExcluded.length > 0 || nym.splitMigrationNeedsReset)) nym.syncSplit()
       if (pendingLoginFocus) {
         pendingLoginFocus = false
         Qt.callLater(function() { root.focusLogin() })
@@ -478,6 +478,7 @@ Panel {
   Service {
     id: nym
     settings: root.settings
+    onSplitLegacyRulesCleared: function(rules) { root.persistSplitExclude(rules) }
   }
 
   ShellIpc {
@@ -1423,8 +1424,8 @@ Panel {
                   width: parent.width
                   iconText: "󰒍"
                   title: "Split tunneling"
-                  valueText: Model.splitSummaryText(nym.splitEnabled, root.splitNames, nym.splitAttached)
-                  valueAccent: nym.splitEnabled && root.splitNames.length > 0
+                  valueText: Model.splitSummaryText(nym.splitEnabled, root.splitNames, nym.splitAttached, nym.splitUnmanagedExcluded.length, nym.splitMigrationNeedsReset)
+                  valueAccent: nym.splitEnabled && (root.splitNames.length > 0 || nym.splitMigrationNeedsReset || nym.splitUnmanagedExcluded.length > 0)
                   hasCursor: root.cursorActive && root.focusSection === "splitNav"
                   foreground: root.foreground
                   accent: root.accent
@@ -1557,6 +1558,7 @@ Panel {
       onToggleMasterRequested: function(on) { root.setSplitEnabledState(on) }
       onAddRuleRequested: function(rule) { root.addSplitName(rule) }
       onRemoveRuleRequested: function(rule) { root.removeSplitName(rule) }
+      onResetExclusionsRequested: root.service.resetSplitExclusions()
       onFocusCatcherRequested: keyCatcher.forceActiveFocus()
     }
   }

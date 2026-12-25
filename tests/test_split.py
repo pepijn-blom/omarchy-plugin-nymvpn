@@ -914,6 +914,276 @@ class DesktopAppAndClearTests(unittest.TestCase):
         self.assertFalse(mine.exists())
         self.assertIn(["split-tunnel", "clear-processes"], calls)
 
+    def test_sync_reconciles_legacy_bare_names_and_reports_remaining_unmanaged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            bin_dir = root / "bin"
+            wrapper_dir = root / "wrappers"
+            bin_dir.mkdir()
+            wrapper_dir.mkdir()
+
+            firefox_bin = bin_dir / "firefox"
+            ssh_bin = bin_dir / "ssh"
+            brave_bin = bin_dir / "brave"
+            for b in (firefox_bin, ssh_bin, brave_bin):
+                b.write_text("", encoding="utf-8")
+
+            # PID 101: excluded by legacy bare-name "firefox" rule
+            _write_proc(proc_root, 101, "firefox", str(firefox_bin))
+            # PID 102: valid path rule /.../ssh
+            _write_proc(proc_root, 102, "ssh", str(ssh_bin))
+            # PID 103: excluded by legacy wrapper "brave-origin" whose target basename differs ("brave")
+            _write_proc(proc_root, 103, "brave", str(brave_bin))
+
+            stale_wrapper = wrapper_dir / "firefox"
+            stale_wrapper.write_text(nymsplit.wrapper_script("/usr/bin/firefox", "/usr/bin/nym-exclude"), encoding="utf-8")
+
+            excluded_now = {101, 103}
+            calls = []
+
+            def fake_vpnc(args, timeout=20):
+                calls.append(args)
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    lines = ["Excluded processes: " + str(len(excluded_now))]
+                    lines.extend(f"- pid: {p}" for p in sorted(excluded_now))
+                    return 0, "\n".join(lines) + "\n", ""
+                if args[:2] == ["split-tunnel", "add-process"]:
+                    excluded_now.add(int(args[2]))
+                    return 0, "", ""
+                if args[:2] == ["split-tunnel", "remove-process"]:
+                    excluded_now.discard(int(args[2]))
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "OMARCHY_NYMVPN_CACHE": str(cache_dir),
+                    "OMARCHY_NYMVPN_WRAPPER_DIR": str(wrapper_dir),
+                },
+            ), mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc):
+                res = nymsplit.sync_excludes(
+                    [str(ssh_bin)],
+                    proc_root=proc_root,
+                    legacy_names=["firefox", "brave-origin"],
+                )
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["legacyRemoved"], [101])
+            self.assertEqual(excluded_now, {102, 103})
+            self.assertTrue(res["legacyStateDetected"])
+            self.assertEqual(
+                res["unmanagedExcluded"],
+                [{"pid": 103, "name": "brave", "exe": str(brave_bin)}],
+            )
+            self.assertFalse(stale_wrapper.exists())
+            self.assertIn(["split-tunnel", "remove-process", "101"], calls)
+            self.assertIn(["split-tunnel", "add-process", "102"], calls)
+            self.assertNotIn(["split-tunnel", "remove-process", "103"], calls)
+
+    def test_sync_legacy_clean_when_all_legacy_pids_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            firefox_bin = bin_dir / "firefox"
+            firefox_bin.write_text("", encoding="utf-8")
+            _write_proc(proc_root, 101, "firefox", str(firefox_bin))
+
+            excluded_now = {101}
+
+            def fake_vpnc(args, timeout=20):
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    lines = ["Excluded processes: " + str(len(excluded_now))]
+                    lines.extend(f"- pid: {p}" for p in sorted(excluded_now))
+                    return 0, "\n".join(lines) + "\n", ""
+                if args[:2] == ["split-tunnel", "remove-process"]:
+                    excluded_now.discard(int(args[2]))
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res = nymsplit.sync_excludes([], proc_root=proc_root, legacy_names=["firefox"])
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(excluded_now, set())
+            self.assertEqual(res["legacyRemoved"], [101])
+            self.assertEqual(res["unmanagedExcluded"], [])
+            self.assertFalse(res["legacyStateDetected"])
+
+    def test_sync_with_legacy_exclude_preserves_valid_path_rule_same_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            a_bin = root / "a" / "firefox"
+            b_bin = root / "b" / "firefox"
+            a_bin.parent.mkdir(parents=True)
+            b_bin.parent.mkdir(parents=True)
+            a_bin.write_text("", encoding="utf-8")
+            b_bin.write_text("", encoding="utf-8")
+            _write_proc(proc_root, 10, "firefox", str(a_bin))
+            _write_proc(proc_root, 20, "firefox", str(b_bin))
+
+            excluded_now = {10, 20}
+
+            def fake_vpnc(args, timeout=20):
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    lines = ["Excluded processes: " + str(len(excluded_now))]
+                    lines.extend(f"- pid: {p}" for p in sorted(excluded_now))
+                    return 0, "\n".join(lines) + "\n", ""
+                if args[:2] == ["split-tunnel", "remove-process"]:
+                    excluded_now.discard(int(args[2]))
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res = nymsplit.sync_excludes([str(a_bin)], proc_root=proc_root, legacy_names=["firefox"])
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(excluded_now, {10})
+            self.assertEqual(res["legacyRemoved"], [20])
+            self.assertEqual(res["unmanagedExcluded"], [])
+
+    def test_sync_excluded_processes_query_error_does_not_wipe_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            state_file = cache_dir / "split-managed.json"
+            state_file.write_text(json.dumps({"pids": {"500": "1234"}}), encoding="utf-8")
+
+            def fake_vpnc(args, timeout=20):
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    return 1, "", "daemon error"
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res = nymsplit.sync_excludes([])
+
+            self.assertFalse(res["ok"])
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"pids": {"500": "1234"}})
+
+    def test_get_reports_excluded_pids_and_state_file(self):
+        def fake_vpnc(args, timeout=20):
+            if args[:2] == ["split-tunnel", "get"]:
+                return 0, SPLIT_GET_ON, ""
+            if args[:2] == ["split-tunnel", "excluded-processes"]:
+                return 0, EXCLUDED_TWO, ""
+            return 1, "", "unexpected"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": tmp}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc):
+                stdout = _run_main(["get"])
+        payload = json.loads(stdout)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["supported"])
+        self.assertEqual(payload["excludedPids"], [4242, 4343])
+        self.assertEqual(payload["excludedCount"], 2)
+        self.assertFalse(payload["hasStateFile"])
+        self.assertFalse(payload["legacyPending"])
+
+    def test_legacy_pending_persists_across_syncs_and_get_until_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root = root / "proc"
+            cache_dir = root / "cache"
+            brave_bin = root / "opt" / "brave"
+            brave_bin.parent.mkdir(parents=True)
+            brave_bin.write_text("", encoding="utf-8")
+            _write_proc(proc_root, 103, "brave", str(brave_bin))
+
+            excluded_now = {103}
+
+            def fake_vpnc(args, timeout=20):
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                if args[:2] == ["split-tunnel", "excluded-processes"]:
+                    lines = ["Excluded processes: " + str(len(excluded_now))]
+                    lines.extend(f"- pid: {p}" for p in sorted(excluded_now))
+                    return 0, "\n".join(lines) + "\n", ""
+                if args[:2] == ["split-tunnel", "clear-processes"]:
+                    excluded_now.clear()
+                    return 0, "", ""
+                return 1, "", "unexpected"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                # First sync after upgrade (no state file): detects unmanaged PID 103
+                res1 = nymsplit.sync_excludes([], proc_root=proc_root)
+                self.assertTrue(res1["legacyStateDetected"])
+                # Second sync (state file now exists): legacyStateDetected MUST persist
+                res2 = nymsplit.sync_excludes([], proc_root=proc_root)
+                self.assertTrue(res2["legacyStateDetected"])
+                self.assertEqual(len(res2["unmanagedExcluded"]), 1)
+                # split.py get also reports legacyPending=True
+                get_out = json.loads(_run_main(["get"]))
+                self.assertTrue(get_out["hasStateFile"])
+                self.assertTrue(get_out["legacyPending"])
+                # Explicit clear resolves legacyPending
+                cleared = nymsplit.clear_excludes()
+                self.assertTrue(cleared["ok"])
+                self.assertFalse(cleared["legacyStateDetected"])
+                get_after = json.loads(_run_main(["get"]))
+                self.assertFalse(get_after["legacyPending"])
+
+    def test_clear_excludes_reports_failure_and_keeps_state_when_daemon_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            state_file = cache_dir / "split-managed.json"
+            state_file.write_text(json.dumps({"pids": {"100": "1111"}, "legacyPending": True}), encoding="utf-8")
+
+            def fake_vpnc_get_fail(args, timeout=20):
+                return 1, "", "polkit denied"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc_get_fail), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res_get = nymsplit.clear_excludes()
+            self.assertFalse(res_get["ok"])
+            self.assertTrue(res_get["supported"])
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"pids": {"100": "1111"}, "legacyPending": True})
+
+            def fake_vpnc_clear_and_list_fail(args, timeout=20):
+                if args[:2] == ["split-tunnel", "get"]:
+                    return 0, SPLIT_GET_ON, ""
+                return 1, "", "daemon error"
+
+            with mock.patch.dict(os.environ, {"OMARCHY_NYMVPN_CACHE": str(cache_dir)}), \
+                 mock.patch.object(nymsplit, "run_vpnc", side_effect=fake_vpnc_clear_and_list_fail), \
+                 mock.patch.object(nymsplit, "sync_wrappers", return_value=[]):
+                res_both = nymsplit.clear_excludes()
+            self.assertFalse(res_both["ok"])
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), {"pids": {"100": "1111"}, "legacyPending": True})
+
+    def test_main_sync_passes_legacy_exclude_flags(self):
+        with mock.patch.object(
+            nymsplit,
+            "sync_excludes",
+            return_value={"ok": True, "supported": True, "names": [], "attached": []},
+        ) as sync:
+            stdout = _run_main(["sync", "--exclude", "/usr/bin/ssh", "--legacy-exclude", "firefox", "--legacy-exclude=steam"])
+        sync.assert_called_once_with(["/usr/bin/ssh"], legacy_names=["firefox", "steam"])
+        self.assertTrue(json.loads(stdout)["ok"])
+
 
 def _run_main(argv, scan=None):
     code, stdout, stderr = _run_main_code(argv, scan=scan)
