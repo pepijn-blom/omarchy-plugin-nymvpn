@@ -21,13 +21,11 @@
 
 ---
 
-### Overview Video
+### Overview
 
-<a href="docs/omarchy-nymvpn-promo.mp4">
-  <img src="docs/promo-thumbnail.png" width="760" alt="Omarchy NymVPN Overview Video (0:56)" />
-</a>
+<img src="docs/omarchy-nymvpn-promo.webp" width="760" alt="Omarchy NymVPN Overview Animation" />
 <br>
-<sub><i><a href="docs/omarchy-nymvpn-promo.mp4">Watch the 56-second overview video</a> (MP4 · 1080p) — 2-hop vs. 5-hop mixnet, Auto-exclusions, Split tunneling, Mixnet tuning, and local SOCKS5 proxy.</i></sub>
+<sub><i>2-hop Fast mode vs. 5-hop Sphinx mixnet, Auto-exclusions, Split tunneling, Mixnet tuning, and local SOCKS5 proxy.</i></sub>
 
 ---
 
