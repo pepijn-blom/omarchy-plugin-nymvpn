@@ -685,6 +685,27 @@ Panel {
       root.pushPage("settings")
       return "ok"
     }
+    function openAntiCensorship(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("settings")
+      root.pushPage("anticensorship")
+      return "ok"
+    }
+    function openDns(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("settings")
+      root.pushPage("dns")
+      return "ok"
+    }
+    function openProxy(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("settings")
+      root.pushPage("proxy")
+      return "ok"
+    }
     function openAccount(): string {
       if (!root.opened) root.open()
       root.resetStack()
