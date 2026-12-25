@@ -1246,7 +1246,7 @@ Item {
   }
 
   function openAccount() {
-    Quickshell.execDetached(["omarchy-launch-browser", "https://nym.com/account/create"])
+    Quickshell.execDetached(["omarchy-launch-browser", "https://nym.com/pricing?ref=NYM-PEPIJN"])
   }
 
   function forgetAccount() {

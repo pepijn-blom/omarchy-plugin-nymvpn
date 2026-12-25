@@ -11,6 +11,7 @@ Item {
 
   property var nym
   property var settings: ({})
+  property bool embedded: false
   property color foreground: Commons.Color.foreground
   property color accent: Commons.Color.accent
   property color urgent: Commons.Color.urgent
@@ -92,7 +93,9 @@ Item {
     spacing: Style.space(10)
 
     SubPageHeader {
+      visible: !root.embedded
       Layout.fillWidth: true
+      Layout.preferredHeight: root.embedded ? 0 : implicitHeight
       title: "App & wallet proxy"
       foreground: root.foreground
       accent: root.accent
@@ -118,7 +121,7 @@ Item {
         Text {
           width: parent.width
           textFormat: Text.PlainText
-          text: "Routes app and wallet traffic through the Nym mixnet via a SOCKS5 proxy for apps and HTTP RPC proxy for wallets."
+          text: "Routes individual apps through the 5-hop Nym mixnet via SOCKS5 (even while 2-hop Fast mode is active) and wallets via HTTP RPC."
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall

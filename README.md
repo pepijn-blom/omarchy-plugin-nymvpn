@@ -3,13 +3,13 @@
 # Omarchy NymVPN Plugin
 
 <p align="center">
-  <strong>Native bar widget and control panel for <a href="https://nym.com/">NymVPN</a> on <a href="https://omarchy.org/">Omarchy Linux</a></strong>
+  <strong>Native bar widget and control panel for <a href="https://nym.com/pricing?ref=NYM-PEPIJN">NymVPN</a> on <a href="https://omarchy.org/">Omarchy Linux</a></strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/pepijn-blom/omarchy-plugin-nymvpn/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT"></a>
   <a href="https://omarchy.org/"><img src="https://img.shields.io/badge/Platform-Omarchy%20Linux-00c2cb.svg?style=flat-square" alt="Platform: Omarchy Linux"></a>
-  <a href="https://nym.com/"><img src="https://img.shields.io/badge/VPN-NymVPN%20Core-00ebaa.svg?style=flat-square" alt="NymVPN Core"></a>
+  <a href="https://nym.com/pricing?ref=NYM-PEPIJN"><img src="https://img.shields.io/badge/NymVPN-2026.17%2B%20(tested%202026.18.0)-00ebaa.svg?style=flat-square" alt="NymVPN: 2026.17+ (tested 2026.18.0)"></a>
   <a href="https://quickshell.outfoxxed.me/"><img src="https://img.shields.io/badge/UI-Quickshell%20%2F%20QML-ff4081.svg?style=flat-square" alt="Quickshell / QML"></a>
   <a href="tests/"><img src="https://img.shields.io/badge/Tests-119%20Python%20%2B%20Model.js-34d399.svg?style=flat-square" alt="Tests: 119 Python + Model.js"></a>
 </p>
@@ -21,6 +21,16 @@
 
 ---
 
+### Overview Video
+
+<a href="docs/omarchy-nymvpn-promo.mp4">
+  <img src="docs/promo-thumbnail.png" width="760" alt="Omarchy NymVPN Overview Video (0:56)" />
+</a>
+<br>
+<sub><i><a href="docs/omarchy-nymvpn-promo.mp4">Watch the 56-second overview video</a> (MP4 · 1080p) — 2-hop vs. 5-hop mixnet, Auto-exclusions, Split tunneling, Mixnet tuning, and local SOCKS5 proxy.</i></sub>
+
+---
+
 ### Interface Overview
 
 | Home Control Panel | Split Tunneling |
@@ -28,10 +38,15 @@
 | <img src="docs/screenshots/panel-home.png" width="375" alt="NymVPN Home Control Panel" /> | <img src="docs/screenshots/split-tunneling.png" width="375" alt="NymVPN Split Tunneling" /> |
 | <sub><i>Profile & inline Fast/Mixnet mode switcher, Auto/Random entry & exit dropdowns, allowance meter, and slide-over menu.</i></sub> | <sub><i>Master toggle, desktop app catalog with icons, Direct vs. Via NymVPN segmented controls, and wrapper/PID tracking.</i></sub> |
 
-| Mixnet Tuning | Settings Hub |
+| Mixnet Tuning | Settings — General |
 | :---: | :---: |
-| <img src="docs/screenshots/mixnet-tuning.png" width="375" alt="NymVPN Mixnet Tuning" /> | <img src="docs/screenshots/settings.png" width="375" alt="NymVPN Settings Hub" /> |
-| <sub><i>Live expected packet rate & RTT latency preview, continuous traffic rate, cover traffic multiplier, and mixing delay.</i></sub> | <sub><i>Privacy & tunnel toggles alongside Anti-censorship, DNS customization, App & wallet proxy, and Your account subscreens.</i></sub> |
+| <img src="docs/screenshots/mixnet-tuning.png" width="375" alt="NymVPN Mixnet Tuning" /> | <img src="docs/screenshots/settings.png" width="375" alt="NymVPN Settings General Tab" /> |
+| <sub><i>Live expected packet rate & RTT latency preview, continuous traffic rate, cover traffic multiplier, and mixing delay.</i></sub> | <sub><i>Tabbed Settings hub (General, Network, Proxy, Telemetry) with privacy/tunnel toggles and Your account access.</i></sub> |
+
+| Settings — Network | Settings — Proxy |
+| :---: | :---: |
+| <img src="docs/screenshots/settings-network.png" width="375" alt="NymVPN Settings Network Tab" /> | <img src="docs/screenshots/proxy.png" width="375" alt="NymVPN Settings Proxy Tab" /> |
+| <sub><i>Anti-censorship (bridges, transport pin, domain fronting), DNS customization, and destination Geo-exclusion.</i></sub> | <sub><i>Built-in 5-hop mixnet SOCKS5 app proxy (usable alongside 2-hop Fast mode) and HTTP RPC wallet proxy.</i></sub> |
 
 </div>
 
@@ -49,7 +64,11 @@
 - 📱 **Multi-Screen Slide-Over Interface**: Clean Home overview with non-clipping Route & Allowance summary, sliding horizontally into dedicated full-height views:
   - **Split Tunneling**: Dedicated subscreen with master toggle, installed desktop app catalog with icons, `[ Direct | Via NymVPN ]` segmented pills, `Apps | Direct | Running` filter tabs, custom executable/process quick-add, and exact `/usr/bin` wrapper-script path resolution (e.g., `/usr/bin/brave-origin` → `/opt/brave-origin-bin/brave`, never shared runtimes or bare basenames).
   - **Mixnet Tuning**: Live expected **Packet rate** & **RTT latency** preview, continuous traffic sending rate (`2 Mbps` / `1 Mbps` / `0.7 Mbps`), background cover traffic multiplier (`Low` / `5x` / `10x` / `20x`), packet mixing delay (`0–200 ms`), and Save / Restore defaults.
-  - **Settings & Nested Subscreens**: Grouped Privacy & Tunnel toggles (including daemon `auto-connect`), **Anti-censorship** (dVPN bridge mode `Off | Auto | On`, transport pin `Default | QUIC | TLS | SSH`, and domain fronting), **DNS customization** (default resolvers + Quad9 toggle and custom IPv4/IPv6/DoT/DoH/DoQ/DoH3 servers), **App & wallet proxy** (SOCKS5 + HTTP RPC ports with one-click copy), **Geo-exclusion**, diagnostics, and **Your account** (allowance bar, subscription expiry, on-demand copyable Account/Device IDs, and 2-step Log out).
+  - **Tabbed Settings Hub (`General | Network | Proxy | Telemetry`)**:
+    - **General**: Privacy & Tunnel toggles (including daemon `auto-connect`) and **Your account** (allowance bar, subscription expiry, on-demand copyable Account/Device IDs, and 2-step Log out).
+    - **Network**: **Anti-censorship** (dVPN bridge mode `Off | Auto | On`, transport pin `Default | QUIC | TLS | SSH`, and domain fronting), **DNS customization** (default resolvers + Quad9 toggle and custom IPv4/IPv6/DoT/DoH/DoQ/DoH3 servers), and **Geo-exclusion**.
+    - **Proxy**: Built-in SOCKS5 (5-hop mixnet app proxy, usable alongside 2-hop Fast mode) and HTTP RPC (wallet) proxy controls with one-click copy.
+    - **Telemetry**: Crash reporting, anonymous metrics, and one-click daemon diagnostics.
 - 🌍 **Searchable Gateway Pickers**: Dynamic entry and exit country selection with local caching.
 - 🔒 **Privacy-First Sign-in & Queries**: Recovery phrase is read on stdin in `login.py` and forwarded over the Unix socket; `status.py` never emits `accountIdentity` (Account & Device IDs are loaded on demand only when opening **Your account**).
 - ⌨️ **Vim-Inspired Keyboard Workflow**: Navigate menus, subscreens, and Split Tunneling rows via keyboard.
@@ -144,14 +163,17 @@ flowchart TD
 ## 📦 Requirements
 
 - **Linux Platform**: Omarchy Linux with Quickshell plugin support.
-- **`nym-vpnc`**: CLI client from `nym-vpn-core` on system `PATH` (separate binary from `nym-vpn-app`).
-- **`nym-vpnd`**: Running system daemon (typically enabled via systemd: `sudo systemctl start nym-vpnd`).
+- **`nym-vpnc` (`>= 2026.17.0`, tested with `2026.18.0`)**: CLI client from `nym-vpn-core` on system `PATH` (separate binary from `nym-vpn-app`; AUR: `nym-vpnc-bin`).
+- **`nym-vpnd` (`>= 2026.17.0`, tested with `2026.18.0`)**: Running system daemon matching your `nym-vpnc` version (AUR: `nym-vpnd-bin`, typically enabled via systemd: `sudo systemctl enable --now nym-vpnd`).
+  - *Version note*: `2026.17.0+` is required for full feature support (`auto-connect`, Quad9 default DNS toggle, and bridge transport pinning); `2026.18.0` aligned CLI output formatting is supported and recommended. Check your installed versions with `nym-vpnc --version` and `nym-vpnd --version`.
 - **Polkit Authorization**: Rule allowing socket communication without interactive root password prompts.
-- **Nym Account**: Valid account on device (sign in directly from the panel using your recovery phrase).
+- **[Nym Account](https://nym.com/pricing?ref=NYM-PEPIJN)**: Valid account on device (sign in directly from the panel using your recovery phrase).
 
 ### Polkit Configuration
 
-`nym-vpnd` listens on a local Unix socket managed by Polkit (`com.nymvpn.vpnd.unix-access`). To query status and toggle connections seamlessly, configure `/etc/polkit-1/rules.d/50-nym-vpn.rules`:
+`nym-vpnd` runs as `root` and guards its local Unix RPC socket with the Polkit action `com.nymvpn.vpnd.unix-access`. NymVPN's default Polkit policy requires interactive authentication (`auth_self` on active local sessions, `auth_admin` otherwise), which would otherwise pop up a password prompt on every status refresh, toggle, or gateway query.
+
+To allow the bar widget and `nym-vpnc` to talk to `nym-vpnd` seamlessly, configure `/etc/polkit-1/rules.d/50-nym-vpn.rules`:
 
 ```javascript
 polkit.addRule(function(action, subject) {
@@ -162,6 +184,14 @@ polkit.addRule(function(action, subject) {
     }
 });
 ```
+
+**What this rule actually does:**
+- **`action.id === "com.nymvpn.vpnd.unix-access"`**: Scoped strictly to connecting to `nym-vpnd`'s Unix socket. It does **not** grant `sudo`, root shell access, or permissions for any other system daemon.
+- **`subject.local && subject.active`**: Applies only to a user physically logged into the currently active local desktop session—remote SSH sessions, inactive/locked sessions, and other users are excluded.
+- **`subject.isInGroup("wheel") || subject.isInGroup("nym-vpn")`**: Restricted to users who are either local administrators (`wheel`) or explicitly added to the `nym-vpn` group.
+- **`return polkit.Result.YES`**: Skips the interactive Polkit password prompt when all three checks pass; anything else falls through to Polkit's default authentication prompt.
+
+- **Security scope**: With this rule installed, any process running as your user inside your active local session can query NymVPN status, change tunnel settings, or connect/disconnect without a password prompt (the same trust boundary as running `nym-vpnc` passwordlessly). For tighter scoping, remove the `wheel` check and use only a dedicated `nym-vpn` group, or omit the rule to keep Polkit password prompts.
 
 > [!TIP]
 > A reference policy is included in `polkit/50-nym-vpn.rules`. You can install it automatically by running `./install --polkit` (requires sudo) or manually:
@@ -248,6 +278,8 @@ omarchy-shell pepijn-blom.nymvpn status
 omarchy-shell pepijn-blom.nymvpn openSplitTunnel
 omarchy-shell pepijn-blom.nymvpn openMixnetTuning
 omarchy-shell pepijn-blom.nymvpn openSettings
+omarchy-shell pepijn-blom.nymvpn openProxy
+omarchy-shell pepijn-blom.nymvpn openSettingsTab telemetry
 omarchy-shell pepijn-blom.nymvpn openAccount
 
 # Toggle split tunneling or anti-censorship modes
@@ -273,7 +305,7 @@ make test
 make validate
 ```
 
-- `tests/test_status.py`: Covers CLI parser output fixtures, 2026.17 tunnel/DNS/SOCKS5/auto-connect parsing, custom profile derivation, and gateway parsing.
+- `tests/test_status.py`: Covers CLI parser output fixtures, 2026.17–2026.18 tunnel/DNS/SOCKS5/auto-connect parsing, custom profile derivation, and gateway parsing.
 - `tests/test_daemon_rpc.py`: Covers protobuf encoding/decoding, mixnet range checks, and Unix-socket gRPC calls for fronting mode and mixnet traffic config.
 - `tests/test_login.py`: Covers credential ingestion and socket sign-in, including that the phrase is not a process argument.
 - `tests/test_split.py`: Covers PID matching, desktop app discovery, wrapper-script target resolution, `clear`, and wrapper lifecycle.
@@ -306,7 +338,25 @@ To clean up bypass wrappers and Polkit rules:
 
 ---
 
+## ❤️ Support & Referral
+
+Thinking of trying NymVPN? Scan the QR code or use the link below with referral code `NYM-PEPIJN`:
+
+<p align="center">
+  <a href="https://nym.com/pricing?ref=NYM-PEPIJN">
+    <img src="docs/nym-referral-NYM-PEPIJN.png" width="180" alt="NymVPN Referral QR Code (NYM-PEPIJN)" />
+  </a><br>
+  <a href="https://nym.com/pricing?ref=NYM-PEPIJN"><strong>https://nym.com/pricing?ref=NYM-PEPIJN</strong></a>
+</p>
+
+---
+
 ## 📄 License
 
 Distributed under the [MIT License](LICENSE).  
 Copyright © 2026 Pepijn Blom
+
+---
+
+> [!NOTE]
+> **Referral notice:** Links to NymVPN in this repository include my referral code (`NYM-PEPIJN`). Signing up through them helps me out to pay for my own VPN bill—thank you!

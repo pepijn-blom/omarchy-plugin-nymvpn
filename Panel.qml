@@ -25,6 +25,7 @@ Panel {
   property var pageStack: ["home"]
   property string level1Page: ""
   property string level2Page: ""
+  property string settingsTab: "general"
   readonly property string currentPage: pageStack.length > 0 ? pageStack[pageStack.length - 1] : "home"
   readonly property int stackDepth: Math.max(0, pageStack.length - 1)
 
@@ -498,7 +499,10 @@ Panel {
     else if (focusSection === "exclusionsNav") pushPage("exclusions")
     else if (focusSection === "splitNav") pushPage("split")
     else if (focusSection === "mixnetNav") pushPage("mixnet")
-    else if (focusSection === "settingsNav") pushPage("settings")
+    else if (focusSection === "settingsNav") {
+      settingsTab = "general"
+      pushPage("settings")
+    }
     else if (focusSection === "account") focusLogin()
   }
 
@@ -681,12 +685,25 @@ Panel {
     }
     function openSettings(): string {
       if (!root.opened) root.open()
+      root.settingsTab = "general"
+      root.resetStack()
+      root.pushPage("settings")
+      return "ok"
+    }
+    function openSettingsTab(tab: string): string {
+      var t = String(tab || "general").trim().toLowerCase()
+      if (t !== "general" && t !== "network" && t !== "proxy" && t !== "telemetry") {
+        return "Invalid tab (expected general, network, proxy, or telemetry)"
+      }
+      if (!root.opened) root.open()
+      root.settingsTab = t
       root.resetStack()
       root.pushPage("settings")
       return "ok"
     }
     function openAntiCensorship(): string {
       if (!root.opened) root.open()
+      root.settingsTab = "network"
       root.resetStack()
       root.pushPage("settings")
       root.pushPage("anticensorship")
@@ -694,6 +711,7 @@ Panel {
     }
     function openDns(): string {
       if (!root.opened) root.open()
+      root.settingsTab = "network"
       root.resetStack()
       root.pushPage("settings")
       root.pushPage("dns")
@@ -701,9 +719,9 @@ Panel {
     }
     function openProxy(): string {
       if (!root.opened) root.open()
+      root.settingsTab = "proxy"
       root.resetStack()
       root.pushPage("settings")
-      root.pushPage("proxy")
       return "ok"
     }
     function openAccount(): string {
@@ -1713,7 +1731,10 @@ Panel {
                       root.focusSection = "settingsNav"
                     }
                   }
-                  onClicked: root.pushPage("settings")
+                  onClicked: {
+                    root.settingsTab = "general"
+                    root.pushPage("settings")
+                  }
                 }
               }
             }
@@ -1748,7 +1769,7 @@ Panel {
           }
         }
 
-        // Layer 2: Anti-censorship, DNS customization, App & wallet proxy, or Your account
+        // Layer 2: Anti-censorship, DNS customization, or Your account
         Item {
           id: level2Layer
           width: slideViewport.width
@@ -1768,7 +1789,6 @@ Panel {
             sourceComponent: {
               if (root.level2Page === "anticensorship") return antiCensorshipComponent
               if (root.level2Page === "dns") return dnsComponent
-              if (root.level2Page === "proxy") return proxyComponent
               if (root.level2Page === "account") return accountComponent
               return null
             }
@@ -1832,6 +1852,7 @@ Panel {
     SettingsView {
       nym: root.service
       settings: root.settings
+      activeTab: root.settingsTab
       foreground: root.foreground
       accent: root.accent
       urgent: root.urgent
@@ -1841,6 +1862,8 @@ Panel {
       onToggleSettingRequested: function(key) { root.toggleSetting(key) }
       onApplyGeoCountriesRequested: function(codes) { root.applyGeoCountries(codes) }
       onAppendGeoCountryRequested: function(code, cur) { root.appendGeoCountry(code, cur) }
+      onPersistSettingRequested: function(key, val) { root.persistSetting(key, val) }
+      onTabChanged: function(tab) { root.settingsTab = tab }
       onFocusCatcherRequested: keyCatcher.forceActiveFocus()
     }
   }
@@ -1866,21 +1889,6 @@ Panel {
       urgent: root.urgent
       fontFamily: root.fontFamily
       onBackRequested: root.popPage()
-      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
-    }
-  }
-
-  Component {
-    id: proxyComponent
-    ProxyView {
-      nym: root.service
-      settings: root.settings
-      foreground: root.foreground
-      accent: root.accent
-      urgent: root.urgent
-      fontFamily: root.fontFamily
-      onBackRequested: root.popPage()
-      onPersistSettingRequested: function(key, val) { root.persistSetting(key, val) }
       onFocusCatcherRequested: keyCatcher.forceActiveFocus()
     }
   }
