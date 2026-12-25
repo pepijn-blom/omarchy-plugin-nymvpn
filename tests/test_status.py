@@ -353,7 +353,7 @@ class CollectSnapshotTests(unittest.TestCase):
     def test_cache_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict("os.environ", {"OMARCHY_NYMVPN_CACHE": tmp, "OMARCHY_NYMVPN_LIST_TTL": "60"}):
-                rows = [{"code": "NL", "name": "Netherlands", "count": 2}]
+                rows = [{"code": "NL", "name": "Netherlands", "count": 2, "highCount": 2}]
                 nymstatus._write_list_cache("wg", rows)
                 cached, fresh = nymstatus._read_list_cache("wg")
                 self.assertTrue(fresh)
@@ -851,6 +851,72 @@ Active connections: 2
         self.assertEqual(parsed_on["socks5Listen"], "127.0.0.1:1080")
         self.assertEqual(parsed_on["httpRpcListen"], "127.0.0.1:8545")
         self.assertEqual(parsed_on["socks5Connections"], 2)
+
+    def test_gateway_list_high_count_and_load_disambiguation(self):
+        sample = """WireGuard gateways (5):
+ ID                                           | Name                                     | Location                                       | Performance                      | Exit IPv4
+----------------------------------------------+------------------------------------------+------------------------------------------------+----------------------------------+---------------
+ 5XjrYTRu5j5npwtMenq5vanVtDBREu3iX5yymS8qxnu9 | Oceanus AE 1                             | Fujairah [AE]                                  | Medium (load: Low, uptime: 98%)  | 89.36.162.71
+ 5ZWdDN9pQ18vYkYYs5ZERh4P4JLtMiijscZ6FvwSfVxR | Suspicious Dirt                          | Dubai [AE]                                     | Low (load: High, uptime: 98%)    | 176.97.78.52
+ 27GwHdmXLULVieyXmxZ6v9DHzRJtTEjfode1dzbptEAK | Petroff Staking |AM#8                    | Yerevan [AM]                                   | High (load: Low, uptime: 99%)    | 88.218.95.154
+ 6mMs1GQkDRa7rPPtzG9vkFscmEBmAvQX4zjLSoaDg9Wa | t-lab | AU                               | Vienna [AT]                                    | Medium (load: Low, uptime: 96%)  | 185.175.58.218
+ 2xU4CBE6QiiYt6EyBXSALwxkNvM7gqJfjHXaMkjiFmYW | nymtech                                  | Vienna [AT]                                    | High (load: High, uptime: 98%)   | 194.182.172.173
+"""
+        rows = {r["code"]: r for r in nymstatus.parse_gateway_list_countries(sample)}
+        self.assertEqual(rows["AE"]["count"], 2)
+        self.assertEqual(rows["AE"]["highCount"], 0)
+        self.assertEqual(rows["AM"]["count"], 1)
+        self.assertEqual(rows["AM"]["highCount"], 1)
+        self.assertEqual(rows["AT"]["count"], 2)
+        self.assertEqual(rows["AT"]["highCount"], 1)
+
+        legacy = {r["code"]: r for r in nymstatus.parse_gateway_list_countries(GATEWAY_LIST)}
+        self.assertEqual(legacy["DE"]["count"], 2)
+        self.assertEqual(legacy["DE"]["highCount"], 2)
+        self.assertEqual(legacy["JP"]["count"], 1)
+        self.assertEqual(legacy["JP"]["highCount"], 0)
+
+    def test_list_cache_without_high_count_is_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "gateways-wg.json"
+            cache_file.write_text(
+                json.dumps({"kind": "wg", "countries": [{"code": "CH", "name": "Switzerland", "count": 5}]}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict("os.environ", {"OMARCHY_NYMVPN_CACHE": tmp, "OMARCHY_NYMVPN_LIST_TTL": "300"}):
+                rows, fresh = nymstatus._read_list_cache("wg")
+                self.assertIsNotNone(rows)
+                self.assertFalse(fresh)
+
+    def test_detect_user_country_from_zone_tab_and_locale_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            zi = Path(tmp)
+            (zi / "zone.tab").write_text(
+                "# comment\nNL\t+5222+00454\tEurope/Amsterdam\nDE\t+5230+01322\tEurope/Berlin\n",
+                encoding="utf-8",
+            )
+            (zi / "zone1970.tab").write_text(
+                "BE,LU,NL\t+5050+00420\tEurope/Brussels\nCH\t+4723+00832\tEurope/Zurich\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict("os.environ", {"LANG": "en_US.UTF-8"}, clear=True):
+                self.assertEqual(
+                    nymstatus.detect_user_country(tz_name="Europe/Amsterdam", zoneinfo_dir=zi),
+                    "NL",
+                )
+                self.assertEqual(
+                    nymstatus.detect_user_country(tz_name="Europe/Zurich", zoneinfo_dir=zi),
+                    "CH",
+                )
+                # Ambiguous multi-country zone1970 falls back to locale rather than guessing
+                self.assertEqual(
+                    nymstatus.detect_user_country(tz_name="Europe/Brussels", zoneinfo_dir=zi),
+                    "US",
+                )
+                self.assertEqual(
+                    nymstatus.detect_user_country(tz_name="UTC", zoneinfo_dir=zi),
+                    "US",
+                )
 
 
 if __name__ == "__main__":

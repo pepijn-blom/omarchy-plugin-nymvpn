@@ -225,6 +225,10 @@ import daemon_rpc  # noqa: E402
 ISO_RE = re.compile(r"\[([A-Z]{2})\]")
 CONNECTED_GW_IDS_RE = re.compile(r"\[([A-Za-z0-9]{20,})\].*?→.*?\[([A-Za-z0-9]{20,})\]")
 GATEWAY_ROW_RE = re.compile(r"^\s*([A-Za-z0-9]{20,})\s*(?:\||\s).*?\[([A-Z]{2})\]")
+GATEWAY_SCORE_RE = re.compile(
+    r"\[([A-Z]{2})\][^\n]*?(?:\|\s*|\s{2,})(High|Medium|Low|Offline)\b",
+    re.IGNORECASE,
+)
 COUNTRY_POINT_RE = re.compile(
     r"two_letter_iso_country_code:\s*\"([A-Z]{2})\"", re.IGNORECASE
 )
@@ -293,6 +297,79 @@ LIST_TTL_SEC = 300
 def country_name(code: str) -> str:
     value = str(code or "").upper()
     return COUNTRY_NAMES.get(value, value)
+
+
+def _read_system_timezone() -> str:
+    tz_env = os.environ.get("TZ", "").strip().lstrip(":")
+    if tz_env and "/" in tz_env and not tz_env.startswith("/"):
+        return tz_env
+    try:
+        etc_tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if etc_tz and "/" in etc_tz:
+            return etc_tz
+    except OSError:
+        pass
+    try:
+        resolved = os.path.realpath("/etc/localtime")
+        marker = "/zoneinfo/"
+        idx = resolved.find(marker)
+        if idx >= 0:
+            tz_name = resolved[idx + len(marker) :].strip("/")
+            if tz_name:
+                return tz_name
+    except OSError:
+        pass
+    return ""
+
+
+def _country_from_zone_tab(tz_name: str, tab_path: Path, *, allow_multi: bool = False) -> str:
+    if not tz_name:
+        return ""
+    try:
+        content = tab_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split("\t")
+        if len(parts) < 3:
+            continue
+        if parts[2].strip() != tz_name:
+            continue
+        codes = [c.strip().upper() for c in parts[0].split(",") if c.strip()]
+        if len(codes) == 1 and len(codes[0]) == 2 and codes[0].isalpha():
+            return codes[0]
+        if allow_multi and codes and len(codes[0]) == 2 and codes[0].isalpha():
+            return codes[0]
+    return ""
+
+
+def _country_from_locale_env() -> str:
+    for var in ("LC_ADDRESS", "LC_MEASUREMENT", "LC_TIME", "LANG"):
+        raw = os.environ.get(var, "").strip()
+        match = re.match(r"^[a-z]{2,3}_([A-Z]{2})(?:[.\@].*)?$", raw)
+        if match:
+            return match.group(1).upper()
+    return ""
+
+
+def detect_user_country(
+    *,
+    tz_name: str | None = None,
+    zoneinfo_dir: Path = Path("/usr/share/zoneinfo"),
+) -> str:
+    """Detect the user's two-letter ISO country code offline from timezone/locale."""
+    tz = _read_system_timezone() if tz_name is None else str(tz_name or "").strip()
+    if tz:
+        code = _country_from_zone_tab(tz, zoneinfo_dir / "zone.tab", allow_multi=False)
+        if code:
+            return code
+        code = _country_from_zone_tab(tz, zoneinfo_dir / "zone1970.tab", allow_multi=False)
+        if code:
+            return code
+    return _country_from_locale_env()
 
 
 def redact(text: str) -> str:
@@ -473,11 +550,25 @@ def parse_gateway_get(raw: str) -> dict[str, Any]:
 
 def parse_gateway_list_countries(raw: str) -> list[dict[str, Any]]:
     counts: dict[str, int] = {}
-    for code in ISO_RE.findall(str(raw or "")):
-        key = code.upper()
-        counts[key] = counts.get(key, 0) + 1
+    high_counts: dict[str, int] = {}
+    for line in str(raw or "").splitlines():
+        score_match = GATEWAY_SCORE_RE.search(line)
+        if score_match:
+            key = score_match.group(1).upper()
+            counts[key] = counts.get(key, 0) + 1
+            if score_match.group(2).lower() == "high":
+                high_counts[key] = high_counts.get(key, 0) + 1
+            continue
+        for code in ISO_RE.findall(line):
+            key = code.upper()
+            counts[key] = counts.get(key, 0) + 1
     return [
-        {"code": code, "name": country_name(code), "count": counts[code]}
+        {
+            "code": code,
+            "name": country_name(code),
+            "count": counts[code],
+            "highCount": high_counts.get(code, 0),
+        }
         for code in sorted(counts)
     ]
 
@@ -1073,6 +1164,7 @@ def default_snapshot() -> dict[str, Any]:
         "exitCountry": "",
         "connectedEntryCountry": "",
         "connectedExitCountry": "",
+        "userCountry": "",
         "entryAuto": False,
         "exitAuto": False,
         "entryExcludeUser": False,
@@ -1140,6 +1232,7 @@ def merge_snapshot(
     exit_countries: list[dict[str, Any]] | None = None,
     entry_id_map: dict[str, str] | None = None,
     exit_id_map: dict[str, str] | None = None,
+    user_country: str = "",
     recent_entry: list[str] | None = None,
     recent_exit: list[str] | None = None,
     last_error: str = "",
@@ -1223,6 +1316,7 @@ def merge_snapshot(
             conn_exit_cc = snap["exitCountry"]
     snap["connectedEntryCountry"] = conn_entry_cc
     snap["connectedExitCountry"] = conn_exit_cc
+    snap["userCountry"] = str(user_country or "").upper()
     snap["entryAuto"] = bool(gateway.get("entryAuto"))
     snap["exitAuto"] = bool(gateway.get("exitAuto"))
     snap["entryExcludeUser"] = bool(gateway.get("entryExcludeUser"))
@@ -1320,6 +1414,8 @@ def _read_list_cache(kind: str) -> tuple[list[dict[str, Any]] | None, bool]:
     rows = payload.get("countries") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return None, False
+    if rows and not all(isinstance(row, dict) and "highCount" in row for row in rows):
+        return rows, False
     try:
         age = datetime.now(tz=timezone.utc).timestamp() - path.stat().st_mtime
     except OSError:
@@ -1521,6 +1617,7 @@ def collect_snapshot(*, refresh_lists: bool = False) -> dict[str, Any]:
         exit_countries=exit_countries,
         entry_id_map=entry_id_map,
         exit_id_map=exit_id_map,
+        user_country=detect_user_country(),
         last_error="; ".join(errors),
     )
 

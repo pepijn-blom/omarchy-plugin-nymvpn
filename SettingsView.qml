@@ -216,11 +216,11 @@ Item {
 
         SettingToggle {
           width: parent.width
-          label: "Geo-exclusion"
+          label: "Geo-exclusion (traffic bypass)"
           description: (nym && nym.geoExclusion && nym.geoExclusionCountries)
-            ? ("Excluded: " + nym.geoExclusionCountries)
-            : "Bypass tunnel for specific countries"
-          help: "Directs connections destined for designated countries outside the VPN tunnel through a local transparent proxy."
+            ? ("Direct bypass for traffic to: " + nym.geoExclusionCountries)
+            : "Send traffic to CN/RU outside VPN (not server exclusions)"
+          help: "Routes traffic destined for websites/IPs in supported countries directly outside NymVPN via a local proxy (useful in censored regions for local apps or banking). Limited by nym-vpnd to a few built-in GeoIP lists (currently CN and RU). Does NOT exclude VPN gateway servers—use Auto exclusions on the Home screen to exclude server countries."
           checked: nym ? nym.geoExclusion : false
           foreground: root.foreground
           accent: root.accent
@@ -246,7 +246,7 @@ Item {
 
             Text {
               textFormat: Text.PlainText
-              text: "EXCLUDED COUNTRY CODES"
+              text: "DESTINATION TRAFFIC BYPASS (CN / RU ONLY)"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -256,11 +256,12 @@ Item {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: "Space-separated ISO country codes (e.g. CN RU). Unsupported codes are rejected by nym-vpnd."
+              text: "Traffic going TO websites/IPs in these countries bypasses NymVPN directly (like split tunneling by destination). nym-vpnd only ships GeoIP lists for a few countries (currently CN and RU) and rejects others. To exclude VPN server locations instead, use Auto exclusions on the Home screen."
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+              lineHeight: 1.25
             }
 
             TextField {

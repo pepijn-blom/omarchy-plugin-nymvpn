@@ -24,6 +24,7 @@ function defaultStatus() {
     exitCountry: "",
     connectedEntryCountry: "",
     connectedExitCountry: "",
+    userCountry: "",
     entryAuto: false,
     exitAuto: false,
     entryExcludeUser: false,
@@ -111,18 +112,19 @@ function asCountryRows(value) {
     rows.push({
       code: code,
       name: asString(row.name, code),
-      count: asNumber(row.count, 0)
+      count: asNumber(row.count, 0),
+      highCount: asNumber(row.highCount, 0)
     })
   }
   return rows
 }
 
 function asCountryCodes(value) {
-  if (!Array.isArray(value)) return []
+  var source = asArray(value)
   var rows = []
   var seen = {}
-  for (var i = 0; i < value.length; i++) {
-    var code = asCountryCode(value[i])
+  for (var i = 0; i < source.length; i++) {
+    var code = asCountryCode(source[i])
     if (code === "" || seen[code]) continue
     seen[code] = true
     rows.push(code)
@@ -365,6 +367,7 @@ function parseStatus(raw) {
     next.exitCountry = asCountryCode(parsed.exitCountry)
     next.connectedEntryCountry = asCountryCode(parsed.connectedEntryCountry)
     next.connectedExitCountry = asCountryCode(parsed.connectedExitCountry)
+    next.userCountry = asCountryCode(parsed.userCountry)
     next.entryAuto = asBool(parsed.entryAuto, false)
     next.exitAuto = asBool(parsed.exitAuto, false)
     next.entryExcludeUser = asBool(parsed.entryExcludeUser, false)
@@ -478,7 +481,8 @@ function countryLabel(code, options) {
   return key
 }
 
-function gatewaySelectorValue(country, isAuto, excludeUser, isRandom) {
+function gatewaySelectorValue(country, isAuto, excludeUser, isRandom, autoCustom) {
+  if (autoCustom === true) return "auto-custom"
   var code = asCountryCode(country)
   if (code !== "") return code
   if (isRandom === true) return "random"
@@ -491,11 +495,24 @@ function locationOptions(countries, extras, opts) {
   var kind = cfg.kind === "exit" ? "exit" : "entry"
   var selectedValue = String(cfg.selectedValue || "")
   var connectedCountry = asCountryCode(cfg.connectedCountry)
+  var configuredCountry = asCountryCode(cfg.configuredCountry)
   var running = cfg.running === true
   var countryRows = countryOptions(countries, extras)
   var connectedName = (running && connectedCountry !== "")
     ? countryLabel(connectedCountry, countryRows)
     : ""
+  var activeCustomCode = (running && connectedCountry !== "") ? connectedCountry : configuredCountry
+  var activeCustomName = activeCustomCode !== "" ? countryLabel(activeCustomCode, countryRows) : ""
+  var eligibility = countEligibility(countries, cfg.excludedContinents, cfg.excludedCountries)
+  var hasExclusions = asContinentIds(cfg.excludedContinents).length > 0 || asCountryCodes(cfg.excludedCountries).length > 0
+  var customDesc = "Configure excluded continents & countries"
+  if (eligibility.total > 0 && hasExclusions) {
+    if (eligibility.eligible === 0) customDesc = "0 eligible — adjust exclusions"
+    else customDesc = "Excludes " + eligibility.excluded + " · " + eligibility.eligible + " eligible"
+  } else if (hasExclusions) {
+    var totalRules = effectiveExcludedCount(cfg.excludedContinents, cfg.excludedCountries, countries)
+    customDesc = "Excludes " + totalRules + (totalRules === 1 ? " country" : " countries")
+  }
 
   var specials = [
     {
@@ -511,6 +528,13 @@ function locationOptions(countries, extras, opts) {
         ? ("Auto (Foreign) · " + connectedName)
         : "Auto · Different jurisdiction",
       description: kind === "exit" ? "Excludes your & entry country" : "Excludes your country"
+    },
+    {
+      value: "auto-custom",
+      label: (selectedValue === "auto-custom" && activeCustomName !== "")
+        ? ("Auto (Custom) · " + activeCustomName)
+        : "Auto · Custom exclusions",
+      description: customDesc
     },
     {
       value: "random",
@@ -666,6 +690,7 @@ function resetLabel(resetUtc, nowMs) {
 
 function deriveProfileState(cfg) {
   if (!cfg || typeof cfg !== "object") return "fastest"
+  if (cfg.entryAutoCustom === true || cfg.exitAutoCustom === true) return "custom"
   var entryCountry = asCountryCode(cfg.entryCountry)
   var exitCountry = asCountryCode(cfg.exitCountry)
   if (entryCountry !== "" || exitCountry !== "") return "custom"
@@ -1108,6 +1133,669 @@ function validatePort(raw) {
   return n
 }
 
+var CONTINENTS = [
+  { id: "europe", label: "Europe" },
+  { id: "north-america", label: "North America" },
+  { id: "south-america", label: "South America" },
+  { id: "asia", label: "Asia" },
+  { id: "africa", label: "Africa" },
+  { id: "oceania", label: "Oceania" }
+]
+
+var CONTINENT_MAP = {}
+;(function() {
+  for (var i = 0; i < CONTINENTS.length; i++) {
+    CONTINENT_MAP[CONTINENTS[i].id] = CONTINENTS[i].label
+  }
+})()
+
+var COUNTRY_CONTINENTS = {
+  // Europe
+  AD: "europe", AL: "europe", AT: "europe", BA: "europe", BE: "europe",
+  BG: "europe", BY: "europe", CH: "europe", CY: "europe", CZ: "europe",
+  DE: "europe", DK: "europe", EE: "europe", ES: "europe", FI: "europe",
+  FO: "europe", FR: "europe", GB: "europe", GI: "europe", GR: "europe",
+  HR: "europe", HU: "europe", IE: "europe", IM: "europe", IS: "europe",
+  IT: "europe", JE: "europe", LI: "europe", LT: "europe", LU: "europe",
+  LV: "europe", MC: "europe", MD: "europe", ME: "europe", MK: "europe",
+  MT: "europe", NL: "europe", NO: "europe", PL: "europe", PT: "europe",
+  RO: "europe", RS: "europe", RU: "europe", SE: "europe", SI: "europe",
+  SK: "europe", SM: "europe", UA: "europe", VA: "europe", XK: "europe",
+  // North America
+  AG: "north-america", AI: "north-america", AW: "north-america", BB: "north-america",
+  BM: "north-america", BS: "north-america", BZ: "north-america", CA: "north-america",
+  CR: "north-america", CU: "north-america", DM: "north-america", DO: "north-america",
+  GD: "north-america", GL: "north-america", GT: "north-america", HN: "north-america",
+  HT: "north-america", JM: "north-america", KY: "north-america", LC: "north-america",
+  MQ: "north-america", MX: "north-america", NI: "north-america", PA: "north-america",
+  PR: "north-america", SV: "north-america", TC: "north-america", TT: "north-america",
+  US: "north-america", VG: "north-america", VI: "north-america",
+  // South America
+  AR: "south-america", BO: "south-america", BR: "south-america", CL: "south-america",
+  CO: "south-america", EC: "south-america", GY: "south-america", PE: "south-america",
+  PY: "south-america", SR: "south-america", UY: "south-america", VE: "south-america",
+  // Asia
+  AE: "asia", AF: "asia", AM: "asia", AZ: "asia", BD: "asia", BH: "asia",
+  BN: "asia", BT: "asia", CN: "asia", GE: "asia", HK: "asia", ID: "asia",
+  IL: "asia", IN: "asia", IQ: "asia", IR: "asia", JO: "asia", JP: "asia",
+  KG: "asia", KH: "asia", KP: "asia", KR: "asia", KW: "asia", KZ: "asia",
+  LA: "asia", LB: "asia", LK: "asia", MM: "asia", MN: "asia", MO: "asia",
+  MV: "asia", MY: "asia", NP: "asia", OM: "asia", PH: "asia", PK: "asia",
+  PS: "asia", QA: "asia", SA: "asia", SG: "asia", SY: "asia", TH: "asia",
+  TJ: "asia", TL: "asia", TM: "asia", TR: "asia", TW: "asia", UZ: "asia",
+  VN: "asia", YE: "asia",
+  // Africa
+  AO: "africa", BF: "africa", BI: "africa", BJ: "africa", BW: "africa",
+  CD: "africa", CF: "africa", CG: "africa", CI: "africa", CM: "africa",
+  CV: "africa", DJ: "africa", DZ: "africa", EG: "africa", ER: "africa",
+  ET: "africa", GA: "africa", GH: "africa", GM: "africa", GN: "africa",
+  GQ: "africa", GW: "africa", KE: "africa", LR: "africa", LS: "africa",
+  LY: "africa", MA: "africa", MG: "africa", ML: "africa", MR: "africa",
+  MU: "africa", MW: "africa", MZ: "africa", NA: "africa", NE: "africa",
+  NG: "africa", RE: "africa", RW: "africa", SC: "africa", SD: "africa",
+  SL: "africa", SN: "africa", SO: "africa", SS: "africa", SZ: "africa",
+  TD: "africa", TG: "africa", TN: "africa", TZ: "africa", UG: "africa",
+  ZA: "africa", ZM: "africa", ZW: "africa",
+  // Oceania
+  AS: "oceania", AU: "oceania", FJ: "oceania", GU: "oceania",
+  NZ: "oceania", PG: "oceania", TO: "oceania"
+}
+
+var FALLBACK_COUNTRY_NAMES = {
+  AE: "United Arab Emirates", AF: "Afghanistan", AL: "Albania", AM: "Armenia",
+  AR: "Argentina", AT: "Austria", AU: "Australia", AZ: "Azerbaijan",
+  BA: "Bosnia and Herzegovina", BD: "Bangladesh", BE: "Belgium", BG: "Bulgaria",
+  BH: "Bahrain", BN: "Brunei", BR: "Brazil", BY: "Belarus", CA: "Canada",
+  CH: "Switzerland", CL: "Chile", CN: "China", CO: "Colombia", CR: "Costa Rica",
+  CU: "Cuba", CY: "Cyprus", CZ: "Czechia", DE: "Germany", DK: "Denmark",
+  DZ: "Algeria", EC: "Ecuador", EE: "Estonia", EG: "Egypt", ES: "Spain",
+  ET: "Ethiopia", FI: "Finland", FR: "France", GB: "United Kingdom",
+  GE: "Georgia", GR: "Greece", HK: "Hong Kong", HR: "Croatia", HU: "Hungary",
+  ID: "Indonesia", IE: "Ireland", IL: "Israel", IN: "India", IQ: "Iraq",
+  IR: "Iran", IS: "Iceland", IT: "Italy", JO: "Jordan", JP: "Japan",
+  KH: "Cambodia", KP: "North Korea", KR: "South Korea", KW: "Kuwait",
+  KZ: "Kazakhstan", LA: "Laos", LB: "Lebanon", LT: "Lithuania", LU: "Luxembourg",
+  LV: "Latvia", LY: "Libya", MA: "Morocco", MD: "Moldova", MM: "Myanmar",
+  MX: "Mexico", MY: "Malaysia", NG: "Nigeria", NL: "Netherlands", NO: "Norway",
+  NP: "Nepal", NZ: "New Zealand", OM: "Oman", PK: "Pakistan", PL: "Poland",
+  PT: "Portugal", QA: "Qatar", RO: "Romania", RS: "Serbia", RU: "Russia",
+  SA: "Saudi Arabia", SD: "Sudan", SE: "Sweden", SG: "Singapore", SI: "Slovenia",
+  SK: "Slovakia", SY: "Syria", TH: "Thailand", TJ: "Tajikistan", TM: "Turkmenistan",
+  TR: "Turkey", TW: "Taiwan", UA: "Ukraine", US: "United States", UZ: "Uzbekistan",
+  VE: "Venezuela", VN: "Vietnam", XK: "Kosovo", YE: "Yemen", ZA: "South Africa"
+}
+
+var EXCLUSION_PRESETS = [
+  {
+    id: "five-eyes",
+    label: "5 Eyes",
+    shortDesc: "Core SIGINT alliance (US, GB, CA, AU, NZ)",
+    countries: ["AU", "CA", "GB", "NZ", "US"]
+  },
+  {
+    id: "fourteen-eyes",
+    label: "14 Eyes",
+    shortDesc: "SIGINT mass-surveillance & traffic-analysis alliance",
+    countries: ["AU", "BE", "CA", "DE", "DK", "ES", "FR", "GB", "IT", "NL", "NO", "NZ", "SE", "US"]
+  },
+  {
+    id: "high-surveillance",
+    label: "High Surveillance",
+    shortDesc: "Heavy DPI traffic analysis, data retention & state censorship",
+    countries: [
+      "AE", "AZ", "BD", "BH", "BY", "CN", "CU", "DZ", "EG", "ET",
+      "HK", "ID", "IN", "IQ", "IR", "JO", "KH", "KP", "KW", "KZ",
+      "LA", "LY", "MA", "MM", "MY", "OM", "PK", "QA", "RU", "SA",
+      "SD", "SG", "SY", "TH", "TJ", "TM", "TR", "UZ", "VE", "VN", "YE"
+    ]
+  },
+  {
+    id: "isp-porn-blocks",
+    label: "ISP Porn Blocks",
+    shortDesc: "Nationwide ISP / firewall blocking of adult content",
+    countries: [
+      "AE", "AF", "BD", "BH", "BN", "BY", "CN", "CU", "EG", "ID",
+      "IN", "IQ", "IR", "JO", "KH", "KP", "KR", "KW", "KZ", "LA",
+      "LB", "LY", "MY", "NP", "OM", "PK", "QA", "RU", "SA", "SD",
+      "SG", "SY", "TH", "TM", "TR", "UA", "UZ", "VN", "YE"
+    ]
+  },
+  {
+    id: "age-verification",
+    label: "Age-Verification",
+    shortDesc: "Mandatory online ID / age-verification laws (UK, EU, US, AU)",
+    countries: ["AU", "DE", "ES", "FR", "GB", "IE", "IT", "US"]
+  },
+  {
+    id: "anti-piracy",
+    label: "Anti-Piracy Laws",
+    shortDesc: "Strict media-piracy fines, P2P monitoring & ISP copyright blocks",
+    countries: [
+      "AE", "AT", "AU", "BE", "CA", "DE", "DK", "FI", "FR", "GB",
+      "GR", "IE", "IT", "JP", "KR", "NO", "NZ", "PT", "SA",
+      "SE", "SG", "TW", "US"
+    ]
+  }
+]
+
+function asContinentIds(value) {
+  var source = asArray(value)
+  var out = []
+  var seen = {}
+  for (var i = 0; i < source.length; i++) {
+    var id = String(source[i] || "").trim().toLowerCase()
+    if (!CONTINENT_MAP[id] || seen[id]) continue
+    seen[id] = true
+    out.push(id)
+  }
+  return out
+}
+
+function continentForCountry(code) {
+  var cc = asCountryCode(code)
+  if (cc === "") return "other"
+  return COUNTRY_CONTINENTS[cc] || "other"
+}
+
+function continentLabel(continentId) {
+  var id = String(continentId || "").trim().toLowerCase()
+  return CONTINENT_MAP[id] || "Other"
+}
+
+function countriesInContinent(continentId, availableCountries) {
+  var id = String(continentId || "").trim().toLowerCase()
+  if (!CONTINENT_MAP[id]) return []
+  var seen = {}
+  var out = []
+  for (var code in COUNTRY_CONTINENTS) {
+    if (COUNTRY_CONTINENTS[code] === id && !seen[code]) {
+      seen[code] = true
+      out.push(code)
+    }
+  }
+  var avail = asCountryRows(availableCountries)
+  for (var i = 0; i < avail.length; i++) {
+    var cc = avail[i].code
+    if (continentForCountry(cc) === id && !seen[cc]) {
+      seen[cc] = true
+      out.push(cc)
+    }
+  }
+  out.sort()
+  return out
+}
+
+function effectiveExcludedSet(excludedContinents, excludedCountries, availableCountries) {
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  var set = {}
+  for (var i = 0; i < countries.length; i++) set[countries[i]] = true
+  for (var c = 0; c < continents.length; c++) {
+    var members = countriesInContinent(continents[c], availableCountries)
+    for (var m = 0; m < members.length; m++) set[members[m]] = true
+  }
+  return set
+}
+
+function effectiveExcludedCount(excludedContinents, excludedCountries, availableCountries) {
+  var set = effectiveExcludedSet(excludedContinents, excludedCountries, availableCountries)
+  var count = 0
+  for (var k in set) {
+    if (set[k]) count++
+  }
+  return count
+}
+
+function _isContinentFullyExcluded(continentId, continents, countries, availableCountries) {
+  if (continents.indexOf(continentId) >= 0) return true
+  var avail = asCountryRows(availableCountries)
+  var availInCont = []
+  for (var i = 0; i < avail.length; i++) {
+    if (continentForCountry(avail[i].code) === continentId) availInCont.push(avail[i].code)
+  }
+  if (availInCont.length === 0) return false
+  var set = effectiveExcludedSet(continents, countries, availableCountries)
+  for (var j = 0; j < availInCont.length; j++) {
+    if (!set[availInCont[j]]) return false
+  }
+  return true
+}
+
+function setContinentExclusion(excludedContinents, excludedCountries, continentId, excluded, availableCountries) {
+  var id = String(continentId || "").trim().toLowerCase()
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  if (!CONTINENT_MAP[id]) return { continents: continents, countries: countries }
+
+  var members = countriesInContinent(id, availableCountries)
+  var memberSet = {}
+  for (var i = 0; i < members.length; i++) memberSet[members[i]] = true
+
+  var nextContinents = []
+  for (var c = 0; c < continents.length; c++) {
+    if (continents[c] !== id) nextContinents.push(continents[c])
+  }
+  var nextCountries = []
+  for (var k = 0; k < countries.length; k++) {
+    if (!memberSet[countries[k]]) nextCountries.push(countries[k])
+  }
+
+  if (excluded === true) {
+    nextContinents.push(id)
+  }
+  nextCountries.sort()
+  return { continents: nextContinents, countries: nextCountries }
+}
+
+function toggleContinentExclusion(excludedContinents, excludedCountries, continentId, availableCountries) {
+  var id = String(continentId || "").trim().toLowerCase()
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  if (!CONTINENT_MAP[id]) return { continents: continents, countries: countries }
+  var fullyExcluded = _isContinentFullyExcluded(id, continents, countries, availableCountries)
+  return setContinentExclusion(continents, countries, id, !fullyExcluded, availableCountries)
+}
+
+function toggleCountryExclusion(excludedContinents, excludedCountries, code, availableCountries) {
+  var cc = asCountryCode(code)
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  if (cc === "") return { continents: continents, countries: countries }
+
+  var cont = continentForCountry(cc)
+  var contIdx = continents.indexOf(cont)
+  if (contIdx >= 0) {
+    // Expand continent into individual countries minus `cc`
+    var nextContinents = continents.filter(function(c) { return c !== cont })
+    var members = countriesInContinent(cont, availableCountries)
+    var seen = {}
+    var nextCountries = []
+    for (var i = 0; i < countries.length; i++) {
+      if (countries[i] !== cc && !seen[countries[i]]) {
+        seen[countries[i]] = true
+        nextCountries.push(countries[i])
+      }
+    }
+    for (var m = 0; m < members.length; m++) {
+      if (members[m] !== cc && !seen[members[m]]) {
+        seen[members[m]] = true
+        nextCountries.push(members[m])
+      }
+    }
+    nextCountries.sort()
+    return { continents: nextContinents, countries: nextCountries }
+  }
+
+  var idx = countries.indexOf(cc)
+  if (idx >= 0) {
+    var removed = countries.filter(function(x) { return x !== cc })
+    return { continents: continents, countries: removed }
+  }
+  var added = countries.concat([cc])
+  added.sort()
+  return { continents: continents, countries: added }
+}
+
+function getExclusionPreset(presetId) {
+  var id = String(presetId || "").trim().toLowerCase()
+  for (var i = 0; i < EXCLUSION_PRESETS.length; i++) {
+    if (EXCLUSION_PRESETS[i].id === id) return EXCLUSION_PRESETS[i]
+  }
+  return null
+}
+
+function presetExclusionState(presetId, excludedContinents, excludedCountries, availableCountries) {
+  var preset = getExclusionPreset(presetId)
+  if (!preset) {
+    return {
+      id: String(presetId || ""),
+      state: "off",
+      excludedCount: 0,
+      totalCount: 0,
+      availableExcludedCount: 0,
+      availableTotalCount: 0,
+      availableCodes: []
+    }
+  }
+  var set = effectiveExcludedSet(excludedContinents, excludedCountries, availableCountries)
+  var avail = asCountryRows(availableCountries)
+  var availMap = {}
+  for (var a = 0; a < avail.length; a++) availMap[avail[a].code] = true
+
+  var excludedCount = 0
+  var availTotal = 0
+  var availExcluded = 0
+  var availCodes = []
+  for (var i = 0; i < preset.countries.length; i++) {
+    var cc = preset.countries[i]
+    var isEx = !!set[cc]
+    if (isEx) excludedCount++
+    if (availMap[cc]) {
+      availTotal++
+      availCodes.push(cc)
+      if (isEx) availExcluded++
+    }
+  }
+  var total = preset.countries.length
+  var state = excludedCount === 0 ? "off" : (excludedCount >= total ? "all" : "partial")
+  return {
+    id: preset.id,
+    state: state,
+    excludedCount: excludedCount,
+    totalCount: total,
+    availableExcludedCount: availExcluded,
+    availableTotalCount: availTotal,
+    availableCodes: availCodes
+  }
+}
+
+function togglePresetExclusion(excludedContinents, excludedCountries, presetId, availableCountries) {
+  var preset = getExclusionPreset(presetId)
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  if (!preset) return { continents: continents, countries: countries }
+
+  var status = presetExclusionState(presetId, continents, countries, availableCountries)
+  var presetSet = {}
+  for (var i = 0; i < preset.countries.length; i++) presetSet[preset.countries[i]] = true
+
+  if (status.state === "all") {
+    // Expand any excluded continent overlapping preset countries, then remove all preset codes
+    var nextContinents = []
+    var expanded = {}
+    for (var c = 0; c < continents.length; c++) {
+      var cont = continents[c]
+      var members = countriesInContinent(cont, availableCountries)
+      var overlaps = false
+      for (var m = 0; m < members.length; m++) {
+        if (presetSet[members[m]]) {
+          overlaps = true
+          break
+        }
+      }
+      if (overlaps) {
+        for (var e = 0; e < members.length; e++) {
+          if (!presetSet[members[e]]) expanded[members[e]] = true
+        }
+      } else {
+        nextContinents.push(cont)
+      }
+    }
+    for (var j = 0; j < countries.length; j++) {
+      if (!presetSet[countries[j]]) expanded[countries[j]] = true
+    }
+    var nextCountries = []
+    for (var key in expanded) {
+      if (expanded[key]) nextCountries.push(key)
+    }
+    nextCountries.sort()
+    return { continents: nextContinents, countries: nextCountries }
+  }
+
+  // Add all preset countries not already covered by an excluded continent
+  var contCovered = effectiveExcludedSet(continents, [], availableCountries)
+  var seen = {}
+  var out = []
+  for (var x = 0; x < countries.length; x++) {
+    if (!seen[countries[x]]) {
+      seen[countries[x]] = true
+      out.push(countries[x])
+    }
+  }
+  for (var p = 0; p < preset.countries.length; p++) {
+    var code = preset.countries[p]
+    if (!contCovered[code] && !seen[code]) {
+      seen[code] = true
+      out.push(code)
+    }
+  }
+  out.sort()
+  return { continents: continents, countries: out }
+}
+
+function countEligibility(availableCountries, excludedContinents, excludedCountries) {
+  var rows = asCountryRows(availableCountries)
+  var set = effectiveExcludedSet(excludedContinents, excludedCountries, rows)
+  var excluded = 0
+  var eligible = 0
+  var highEligible = 0
+  for (var i = 0; i < rows.length; i++) {
+    if (set[rows[i].code]) {
+      excluded++
+    } else {
+      eligible++
+      if (rows[i].highCount > 0) highEligible++
+    }
+  }
+  return {
+    total: rows.length,
+    excluded: excluded,
+    eligible: eligible,
+    highEligible: highEligible
+  }
+}
+
+function exclusionSummaryText(excludedContinents, excludedCountries, availableCountries) {
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  if (continents.length === 0 && countries.length === 0) return "None"
+  var stats = countEligibility(availableCountries, continents, countries)
+  if (stats.total > 0) {
+    if (stats.eligible === 0) return "All excluded!"
+    if (stats.excluded === 0) {
+      var offNet = effectiveExcludedCount(continents, countries, availableCountries)
+      return offNet + " excluded"
+    }
+    return stats.excluded + " excluded · " + stats.eligible + " left"
+  }
+  var total = effectiveExcludedCount(continents, countries, availableCountries)
+  return total + " excluded"
+}
+
+function buildExclusionCatalog(availableCountries, excludedContinents, excludedCountries) {
+  var avail = asCountryRows(availableCountries)
+  var continents = asContinentIds(excludedContinents)
+  var countries = asCountryCodes(excludedCountries)
+  var excludedSet = effectiveExcludedSet(continents, countries, avail)
+
+  var availByCode = {}
+  var contStats = {}
+  for (var c = 0; c < CONTINENTS.length; c++) {
+    contStats[CONTINENTS[c].id] = {
+      availableCount: 0,
+      excludedAvailableCount: 0,
+      gatewayCount: 0,
+      highCount: 0
+    }
+  }
+
+  var countryItems = []
+  for (var i = 0; i < avail.length; i++) {
+    var row = avail[i]
+    availByCode[row.code] = row
+    var contId = continentForCountry(row.code)
+    var isExcluded = !!excludedSet[row.code]
+    if (contStats[contId]) {
+      contStats[contId].availableCount++
+      contStats[contId].gatewayCount += row.count
+      contStats[contId].highCount += row.highCount
+      if (isExcluded) contStats[contId].excludedAvailableCount++
+    }
+    countryItems.push({
+      kind: "country",
+      code: row.code,
+      name: row.name,
+      continentId: contId,
+      continentLabel: continentLabel(contId),
+      count: row.count,
+      highCount: row.highCount,
+      available: true,
+      excluded: isExcluded,
+      viaContinent: continents.indexOf(contId) >= 0
+    })
+  }
+
+  // Include explicitly excluded countries without current gateways so users can inspect/remove them
+  for (var j = 0; j < countries.length; j++) {
+    var exCode = countries[j]
+    if (availByCode[exCode]) continue
+    var exCont = continentForCountry(exCode)
+    countryItems.push({
+      kind: "country",
+      code: exCode,
+      name: FALLBACK_COUNTRY_NAMES[exCode] || exCode,
+      continentId: exCont,
+      continentLabel: continentLabel(exCont),
+      count: 0,
+      highCount: 0,
+      available: false,
+      excluded: true,
+      viaContinent: continents.indexOf(exCont) >= 0
+    })
+  }
+
+  countryItems.sort(function(a, b) {
+    if (a.available !== b.available) return a.available ? -1 : 1
+    return String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase())
+  })
+
+  var continentItems = []
+  for (var k = 0; k < CONTINENTS.length; k++) {
+    var cid = CONTINENTS[k].id
+    var st = contStats[cid]
+    var directExcluded = continents.indexOf(cid) >= 0
+    var allAvailExcluded = st.availableCount > 0 && st.excludedAvailableCount === st.availableCount
+    var state = (directExcluded || allAvailExcluded)
+      ? "all"
+      : (st.excludedAvailableCount > 0 ? "partial" : "off")
+    continentItems.push({
+      kind: "continent",
+      id: cid,
+      label: CONTINENTS[k].label,
+      availableCount: st.availableCount,
+      excludedAvailableCount: st.excludedAvailableCount,
+      gatewayCount: st.gatewayCount,
+      highCount: st.highCount,
+      excluded: state === "all",
+      partial: state === "partial",
+      state: state
+    })
+  }
+
+  return {
+    continents: continentItems,
+    countries: countryItems
+  }
+}
+
+function filterExclusionCatalog(catalog, tab, query, continentFilter) {
+  var cat = catalog && typeof catalog === "object" ? catalog : { continents: [], countries: [] }
+  var activeTab = String(tab || "continents").toLowerCase()
+  var q = String(query || "").trim().toLowerCase()
+  var contFilter = String(continentFilter || "").trim().toLowerCase()
+
+  if (activeTab === "continents" && q === "") {
+    return Array.isArray(cat.continents) ? cat.continents.slice() : []
+  }
+
+  var countries = Array.isArray(cat.countries) ? cat.countries : []
+  var out = []
+  for (var i = 0; i < countries.length; i++) {
+    var item = countries[i]
+    if (!item) continue
+    if (activeTab === "excluded" && !item.excluded) continue
+    if (activeTab === "countries" && !item.available && !item.excluded) continue
+    if (contFilter !== "" && item.continentId !== contFilter) continue
+    if (q !== "") {
+      var hay = (
+        String(item.name || "") + " " +
+        String(item.code || "") + " " +
+        String(item.continentLabel || "")
+      ).toLowerCase()
+      if (hay.indexOf(q) < 0) continue
+    }
+    out.push(item)
+  }
+
+  out.sort(function(a, b) {
+    if (activeTab === "excluded" && a.available !== b.available) return a.available ? -1 : 1
+    return String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase())
+  })
+  return out
+}
+
+function effectiveUserCountry(overrideCode, detectedCode) {
+  return asCountryCode(overrideCode) || asCountryCode(detectedCode)
+}
+
+function isUserCountryMatch(configuredCountry, connectedCountry, running, userCountry) {
+  var user = asCountryCode(userCountry)
+  if (user === "") return false
+  var conn = asCountryCode(connectedCountry)
+  var conf = asCountryCode(configuredCountry)
+  var active = (running === true && conn !== "") ? conn : conf
+  return active !== "" && active === user
+}
+
+function pickCustomAutoCountry(countries, excludedContinents, excludedCountries, opts) {
+  var cfg = opts && typeof opts === "object" ? opts : {}
+  var rows = asCountryRows(countries)
+  var excludedSet = effectiveExcludedSet(excludedContinents, excludedCountries, rows)
+  var avoid = asCountryCode(cfg.avoidCountry)
+  var preferDiff = asCountryCode(cfg.preferDifferentFrom)
+  var rng = typeof cfg.rng === "function" ? cfg.rng : Math.random
+
+  var eligible = []
+  var highEligibleTotal = 0
+  for (var i = 0; i < rows.length; i++) {
+    if (excludedSet[rows[i].code]) continue
+    eligible.push(rows[i])
+    if (rows[i].highCount > 0) highEligibleTotal++
+  }
+
+  if (eligible.length === 0) {
+    return {
+      code: "",
+      tier: "none",
+      eligibleCount: 0,
+      highEligibleCount: 0,
+      sameHopFallback: false
+    }
+  }
+
+  var pool = eligible
+  var sameHopFallback = false
+  if (avoid !== "") {
+    var nonAvoid = eligible.filter(function(r) { return r.code !== avoid })
+    if (nonAvoid.length > 0) pool = nonAvoid
+    else sameHopFallback = true
+  }
+
+  var highPool = pool.filter(function(r) { return r.highCount > 0 })
+  var tier = highPool.length > 0 ? "high" : "any"
+  var candidates = highPool.length > 0 ? highPool : pool
+
+  if (preferDiff !== "" && candidates.length > 1) {
+    var diffPool = candidates.filter(function(r) { return r.code !== preferDiff })
+    if (diffPool.length > 0) candidates = diffPool
+  }
+
+  var rawRand = Number(rng())
+  if (!isFinite(rawRand) || rawRand < 0) rawRand = 0
+  if (rawRand >= 1) rawRand = 0.999999
+  var index = Math.floor(rawRand * candidates.length)
+  if (index < 0) index = 0
+  if (index >= candidates.length) index = candidates.length - 1
+
+  return {
+    code: candidates[index].code,
+    tier: tier,
+    eligibleCount: eligible.length,
+    highEligibleCount: highEligibleTotal,
+    sameHopFallback: sameHopFallback
+  }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     defaultStatus: defaultStatus,
@@ -1150,6 +1838,28 @@ if (typeof module !== "undefined") {
     splitSummaryText: splitSummaryText,
     validateDnsInput: validateDnsInput,
     validatePort: validatePort,
-    parseIpcBool: parseIpcBool
+    parseIpcBool: parseIpcBool,
+    CONTINENTS: CONTINENTS,
+    COUNTRY_CONTINENTS: COUNTRY_CONTINENTS,
+    EXCLUSION_PRESETS: EXCLUSION_PRESETS,
+    asContinentIds: asContinentIds,
+    continentForCountry: continentForCountry,
+    continentLabel: continentLabel,
+    countriesInContinent: countriesInContinent,
+    effectiveExcludedSet: effectiveExcludedSet,
+    effectiveExcludedCount: effectiveExcludedCount,
+    setContinentExclusion: setContinentExclusion,
+    toggleContinentExclusion: toggleContinentExclusion,
+    toggleCountryExclusion: toggleCountryExclusion,
+    getExclusionPreset: getExclusionPreset,
+    presetExclusionState: presetExclusionState,
+    togglePresetExclusion: togglePresetExclusion,
+    countEligibility: countEligibility,
+    exclusionSummaryText: exclusionSummaryText,
+    buildExclusionCatalog: buildExclusionCatalog,
+    filterExclusionCatalog: filterExclusionCatalog,
+    effectiveUserCountry: effectiveUserCountry,
+    isUserCountryMatch: isUserCountryMatch,
+    pickCustomAutoCountry: pickCustomAutoCountry
   }
 }

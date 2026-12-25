@@ -41,6 +41,14 @@ Item {
   property bool exitExcludeUser: false
   property bool entryRandom: false
   property bool exitRandom: false
+  property bool entryAutoCustom: false
+  property bool exitAutoCustom: false
+  property var autoExcludedContinents: []
+  property var autoExcludedCountries: []
+  property bool _entryAutoCustomPending: false
+  property bool _exitAutoCustomPending: false
+  property string _lastResolvedEntryCustom: ""
+  property string _lastResolvedExitCustom: ""
   property bool geoExclusion: false
   property string geoExclusionCountries: ""
   property bool sentry: false
@@ -71,6 +79,10 @@ Item {
   property string exitCountry: ""
   property string connectedEntryCountry: ""
   property string connectedExitCountry: ""
+  property string detectedUserCountry: ""
+  readonly property string userCountry: Model.effectiveUserCountry(setting("userCountry", ""), detectedUserCountry)
+  readonly property bool entryIsUserCountry: Model.isUserCountryMatch(entryCountry, connectedEntryCountry, running, userCountry)
+  readonly property bool exitIsUserCountry: Model.isUserCountryMatch(exitCountry, connectedExitCountry, running, userCountry)
   property bool accountSet: false
   property bool bandwidthExceeded: false
   property double usedGb: 0
@@ -100,6 +112,7 @@ Item {
   readonly property bool appsLoading: desktopAppsProcess.running
 
   signal splitLegacyRulesCleared(var rules)
+  signal customAutoModeCleared(string kind)
 
   property bool loggingIn: false
 
@@ -218,6 +231,7 @@ Item {
     exitCountry = String(parsed.exitCountry || "")
     connectedEntryCountry = String(parsed.connectedEntryCountry || "")
     connectedExitCountry = String(parsed.connectedExitCountry || "")
+    if (parsed.userCountry) detectedUserCountry = String(parsed.userCountry)
     accountSet = parsed.accountSet === true
     bandwidthExceeded = parsed.bandwidthExceeded === true
     usedGb = Number(parsed.usedGb || 0)
@@ -245,6 +259,23 @@ Item {
       else if (!daemon) statusText = parsed.statusText || "Daemon unavailable"
     }
     if (installed && daemon) {
+      if (!actionProcess.running && !running && !connecting) {
+        if (entryAutoCustom && !_entryAutoCustomPending && _lastResolvedEntryCustom !== "" && (entryAuto || entryRandom) && entryCountry === "") {
+          entryAutoCustom = false
+          _lastResolvedEntryCustom = ""
+          customAutoModeCleared("entry")
+        }
+        if (exitAutoCustom && !_exitAutoCustomPending && _lastResolvedExitCustom !== "" && (exitAuto || exitRandom) && exitCountry === "") {
+          exitAutoCustom = false
+          _lastResolvedExitCustom = ""
+          customAutoModeCleared("exit")
+        }
+        if ((entryAutoCustom && entryCountries.length > 0 && _hopNeedsCustomResolve("entry")) ||
+            (exitAutoCustom && exitCountries.length > 0 && _hopNeedsCustomResolve("exit"))) {
+          customAutoReconcileTimer.restart()
+        }
+      }
+      if (entryAutoCustom || exitAutoCustom) recomputeOptimisticProfile()
       syncConfiguredSettings(parsed)
       checkAutoRecovery()
     }
@@ -300,13 +331,13 @@ Item {
       }
     }
 
-    if (settings && settings.defaultEntryCountry && !snapshot.entryCountry && !snapshot.entryAuto && !snapshot.entryRandom && _syncedSettings.defaultEntryCountry !== settings.defaultEntryCountry) {
+    if (!entryAutoCustom && settings && settings.defaultEntryCountry && !snapshot.entryCountry && !snapshot.entryAuto && !snapshot.entryRandom && _syncedSettings.defaultEntryCountry !== settings.defaultEntryCountry) {
       _syncedSettings.defaultEntryCountry = settings.defaultEntryCountry
       setEntryCountry(settings.defaultEntryCountry)
       return
     }
 
-    if (settings && settings.defaultExitCountry && !snapshot.exitCountry && !snapshot.exitAuto && !snapshot.exitRandom && _syncedSettings.defaultExitCountry !== settings.defaultExitCountry) {
+    if (!exitAutoCustom && settings && settings.defaultExitCountry && !snapshot.exitCountry && !snapshot.exitAuto && !snapshot.exitRandom && _syncedSettings.defaultExitCountry !== settings.defaultExitCountry) {
       _syncedSettings.defaultExitCountry = settings.defaultExitCountry
       setExitCountry(settings.defaultExitCountry)
       return
@@ -403,6 +434,24 @@ Item {
       warnConnectBlocked()
       return false
     }
+    if (entryAutoCustom && _hopNeedsCustomResolve("entry")) {
+      var pickedEntry = resolveCustomAutoHop("entry", { avoidCountry: exitCountry })
+      if (pickedEntry === "" && entryCountries.length > 0) {
+        lastError = "No eligible countries match your Auto exclusions"
+        actionStatus = lastError
+        actionStatusTimer.restart()
+        return false
+      }
+    }
+    if (exitAutoCustom && (_hopNeedsCustomResolve("exit") || (entryAutoCustom && entryCountry !== "" && exitCountry === entryCountry && Model.countEligibility(exitCountries, autoExcludedContinents, autoExcludedCountries).eligible >= 2))) {
+      var pickedExit = resolveCustomAutoHop("exit", { avoidCountry: entryCountry })
+      if (pickedExit === "" && exitCountries.length > 0) {
+        lastError = "No eligible countries match your Auto exclusions"
+        actionStatus = lastError
+        actionStatusTimer.restart()
+        return false
+      }
+    }
     _userIntentConnected = true
     _reconnectRetries = 0
     autoReconnectTimer.stop()
@@ -462,7 +511,9 @@ Item {
       entryExcludeUser: entryExcludeUser,
       exitExcludeUser: exitExcludeUser,
       entryRandom: entryRandom,
-      exitRandom: exitRandom
+      exitRandom: exitRandom,
+      entryAutoCustom: entryAutoCustom,
+      exitAutoCustom: exitAutoCustom
     })
   }
 
@@ -625,6 +676,12 @@ Item {
     var p = String(name || "fastest").toLowerCase()
     profile = p
     _syncedSettings["profile"] = p
+    entryAutoCustom = false
+    exitAutoCustom = false
+    _entryAutoCustomPending = false
+    _exitAutoCustomPending = false
+    _lastResolvedEntryCustom = ""
+    _lastResolvedExitCustom = ""
     if (p === "fastest") {
       twoHop = true
       entryCountry = ""
@@ -798,9 +855,164 @@ Item {
     runAction(["nym-vpnc", "socks5", "disable"])
   }
 
+  function _loadCustomAutoSettings() {
+    entryAutoCustom = setting("entryAutoCustom", false) === true
+    exitAutoCustom = setting("exitAutoCustom", false) === true
+    autoExcludedContinents = Model.asContinentIds(settings ? settings.autoExcludedContinents : [])
+    autoExcludedCountries = Model.asCountryCodes(settings ? settings.autoExcludedCountries : [])
+  }
+
+  function _countryAvailable(list, code) {
+    var cc = Model.asCountryCodes([code])[0] || ""
+    if (cc === "") return false
+    var rows = Array.isArray(list) ? list : []
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i] && String(rows[i].code || "").toUpperCase() === cc) return true
+    }
+    return false
+  }
+
+  function _hopNeedsCustomResolve(kind) {
+    var isExit = kind === "exit"
+    if (isExit ? !exitAutoCustom : !entryAutoCustom) return false
+    var list = isExit ? exitCountries : entryCountries
+    var cur = Model.asCountryCodes([isExit ? exitCountry : entryCountry])[0] || ""
+    if (cur === "") return true
+    var excludedSet = Model.effectiveExcludedSet(autoExcludedContinents, autoExcludedCountries, list)
+    if (excludedSet[cur]) return true
+    if (list && list.length > 0 && !_countryAvailable(list, cur)) return true
+    return false
+  }
+
+  function customAutoConflictReason() {
+    if (!running && !connecting) return ""
+    var conflicts = []
+    var entryCode = Model.asCountryCodes([connectedEntryCountry || entryCountry])[0] || ""
+    var exitCode = Model.asCountryCodes([connectedExitCountry || exitCountry])[0] || ""
+    if (entryAutoCustom && entryCode !== "") {
+      var eSet = Model.effectiveExcludedSet(autoExcludedContinents, autoExcludedCountries, entryCountries)
+      if (eSet[entryCode]) conflicts.push("entry (" + entryCode + ")")
+    }
+    if (exitAutoCustom && exitCode !== "") {
+      var xSet = Model.effectiveExcludedSet(autoExcludedContinents, autoExcludedCountries, exitCountries)
+      if (xSet[exitCode]) conflicts.push("exit (" + exitCode + ")")
+    }
+    if (conflicts.length === 0) return ""
+    return "Current " + conflicts.join(" & ") + " is now excluded"
+  }
+
+  function setCustomAutoExclusions(continents, countries) {
+    autoExcludedContinents = Model.asContinentIds(continents)
+    autoExcludedCountries = Model.asCountryCodes(countries)
+    if (!running && !connecting && (entryAutoCustom || exitAutoCustom)) {
+      if (_hopNeedsCustomResolve("entry") || _hopNeedsCustomResolve("exit")) {
+        customAutoReconcileTimer.restart()
+      }
+    }
+  }
+
+  function resolveCustomAutoHop(kind, opts) {
+    if (!installed) return ""
+    var isExit = kind === "exit"
+    var list = isExit ? exitCountries : entryCountries
+    if (!list || list.length === 0) {
+      if (isExit) _exitAutoCustomPending = true
+      else _entryAutoCustomPending = true
+      refresh(true)
+      return ""
+    }
+    var cfg = opts && typeof opts === "object" ? opts : {}
+    var avoid = cfg.avoidCountry !== undefined ? cfg.avoidCountry : (isExit ? entryCountry : exitCountry)
+    var picked = Model.pickCustomAutoCountry(list, autoExcludedContinents, autoExcludedCountries, {
+      avoidCountry: avoid,
+      preferDifferentFrom: cfg.preferDifferentFrom || ""
+    })
+    if (picked.code === "") {
+      if (isExit) _exitAutoCustomPending = false
+      else _entryAutoCustomPending = false
+      if (!cfg.silent) {
+        actionStatus = "No eligible countries match your Auto exclusions"
+        actionStatusTimer.restart()
+      }
+      return ""
+    }
+    if (isExit) {
+      exitCountry = picked.code
+      exitAuto = false
+      exitExcludeUser = false
+      exitRandom = false
+      _exitAutoCustomPending = false
+      _lastResolvedExitCustom = picked.code
+      _syncedSettings["defaultExitCountry"] = ""
+    } else {
+      entryCountry = picked.code
+      entryAuto = false
+      entryExcludeUser = false
+      entryRandom = false
+      _entryAutoCustomPending = false
+      _lastResolvedEntryCustom = picked.code
+      _syncedSettings["defaultEntryCountry"] = ""
+    }
+    recomputeOptimisticProfile()
+    runAction(["nym-vpnc", "gateway", "set", isExit ? "--exit-country" : "--entry-country", picked.code])
+    return picked.code
+  }
+
+  function rerollCustomAuto(kind) {
+    if (!installed) return false
+    var doEntry = kind === "entry" || (!kind && entryAutoCustom)
+    var doExit = kind === "exit" || (!kind && exitAutoCustom)
+    if (!doEntry && !doExit) return false
+
+    var prevEntry = entryCountry
+    var prevExit = exitCountry
+    var pickedEntry = ""
+    var pickedExit = ""
+
+    if (doEntry) {
+      pickedEntry = resolveCustomAutoHop("entry", {
+        avoidCountry: doExit ? "" : prevExit,
+        preferDifferentFrom: prevEntry
+      })
+    }
+    if (doExit) {
+      pickedExit = resolveCustomAutoHop("exit", {
+        avoidCountry: pickedEntry !== "" ? pickedEntry : entryCountry,
+        preferDifferentFrom: prevExit
+      })
+    }
+    if (pickedEntry === "" && pickedExit === "") return false
+
+    if (running || connecting) {
+      runAction(["nym-vpnc", "reconnect"])
+    }
+    var parts = []
+    if (pickedEntry !== "") parts.push("Entry " + pickedEntry)
+    if (pickedExit !== "") parts.push("Exit " + pickedExit)
+    actionStatus = (running ? "Reconnecting: " : "Picked ") + parts.join(" · ")
+    actionStatusTimer.restart()
+    return true
+  }
+
   function setEntryCountry(code) {
     if (!installed) return
     var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto-custom") {
+      entryAutoCustom = true
+      entryAuto = false
+      entryExcludeUser = false
+      entryRandom = false
+      _syncedSettings["defaultEntryCountry"] = ""
+      recomputeOptimisticProfile()
+      var picked = resolveCustomAutoHop("entry", { avoidCountry: exitCountry })
+      if (picked !== "" && (running || connecting)) {
+        runAction(["nym-vpnc", "reconnect"])
+      }
+      return
+    }
+    entryAutoCustom = false
+    _entryAutoCustomPending = false
+    _lastResolvedEntryCustom = ""
     if (raw === "auto") {
       entryCountry = ""
       entryAuto = true
@@ -946,6 +1158,22 @@ Item {
   function setExitCountry(code) {
     if (!installed) return
     var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto-custom") {
+      exitAutoCustom = true
+      exitAuto = false
+      exitExcludeUser = false
+      exitRandom = false
+      _syncedSettings["defaultExitCountry"] = ""
+      recomputeOptimisticProfile()
+      var picked = resolveCustomAutoHop("exit", { avoidCountry: entryCountry })
+      if (picked !== "" && (running || connecting)) {
+        runAction(["nym-vpnc", "reconnect"])
+      }
+      return
+    }
+    exitAutoCustom = false
+    _exitAutoCustomPending = false
+    _lastResolvedExitCustom = ""
     if (raw === "auto") {
       exitCountry = ""
       exitAuto = true
@@ -1119,6 +1347,22 @@ Item {
     interval: 2200
     repeat: false
     onTriggered: root.actionStatus = ""
+  }
+
+  Timer {
+    id: customAutoReconcileTimer
+    interval: 400
+    repeat: false
+    onTriggered: {
+      if (!root.installed || !root.daemon || root.running || root.connecting || actionProcess.running) return
+      var pickedEntry = ""
+      if (root.entryAutoCustom && root._hopNeedsCustomResolve("entry")) {
+        pickedEntry = root.resolveCustomAutoHop("entry", { avoidCountry: root.exitCountry, silent: true })
+      }
+      if (root.exitAutoCustom && root._hopNeedsCustomResolve("exit")) {
+        root.resolveCustomAutoHop("exit", { avoidCountry: pickedEntry !== "" ? pickedEntry : root.entryCountry, silent: true })
+      }
+    }
   }
 
   Process {
@@ -1478,10 +1722,12 @@ Item {
 
   Component.onCompleted: {
     _loadSplitSettings()
+    _loadCustomAutoSettings()
   }
 
   onSettingsChanged: {
     _loadSplitSettings()
+    _loadCustomAutoSettings()
     if (installed && daemon) refresh()
   }
 }

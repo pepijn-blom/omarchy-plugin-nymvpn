@@ -40,7 +40,17 @@ Panel {
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color warningColor: Commons.Color.warning
   readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property bool hasUrgentAlert: nym.quotaWarn || nym.bandwidthExceeded || (!nym.accountSet && nym.installed)
+  readonly property bool hasLocalCountryWarn: nym.installed && (nym.entryIsUserCountry || nym.exitIsUserCountry)
+  readonly property bool hasConnectedLocalWarn: nym.active && hasLocalCountryWarn
+  readonly property string localCountryWarningLine: {
+    if (!hasLocalCountryWarn || nym.userCountry === "") return ""
+    if (nym.entryIsUserCountry && nym.exitIsUserCountry) return "Entry & Exit match your country (" + nym.userCountry + ")"
+    if (nym.entryIsUserCountry) return "Entry matches your country (" + nym.userCountry + ")"
+    return "Exit matches your country (" + nym.userCountry + ")"
+  }
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color iconColor: nym.active ? foreground : dim
   readonly property string toggleHint: {
@@ -58,19 +68,27 @@ Panel {
   readonly property bool headerHasCursor: cursorActive && focusSection === "header" && nym.installed
   readonly property var recentEntryCodes: Model.asCountryCodes(settings.recentEntryCountries)
   readonly property var recentExitCodes: Model.asCountryCodes(settings.recentExitCountries)
-  readonly property string entrySelectorValue: Model.gatewaySelectorValue(nym.entryCountry, nym.entryAuto, nym.entryExcludeUser, nym.entryRandom)
-  readonly property string exitSelectorValue: Model.gatewaySelectorValue(nym.exitCountry, nym.exitAuto, nym.exitExcludeUser, nym.exitRandom)
+  readonly property string entrySelectorValue: Model.gatewaySelectorValue(nym.entryCountry, nym.entryAuto, nym.entryExcludeUser, nym.entryRandom, nym.entryAutoCustom)
+  readonly property string exitSelectorValue: Model.gatewaySelectorValue(nym.exitCountry, nym.exitAuto, nym.exitExcludeUser, nym.exitRandom, nym.exitAutoCustom)
+  readonly property var customAutoAvailableCountries: nym.exitCountries && nym.exitCountries.length > 0 ? nym.exitCountries : nym.entryCountries
+  readonly property var customAutoEligibility: Model.countEligibility(customAutoAvailableCountries, nym.autoExcludedContinents, nym.autoExcludedCountries)
   readonly property var entryOptions: Model.locationOptions(nym.entryCountries, [nym.entryCountry].concat(recentEntryCodes), {
     kind: "entry",
     selectedValue: entrySelectorValue,
     connectedCountry: nym.connectedEntryCountry,
-    running: nym.running
+    configuredCountry: nym.entryCountry,
+    running: nym.running,
+    excludedContinents: nym.autoExcludedContinents,
+    excludedCountries: nym.autoExcludedCountries
   })
   readonly property var exitOptions: Model.locationOptions(nym.exitCountries, [nym.exitCountry].concat(recentExitCodes), {
     kind: "exit",
     selectedValue: exitSelectorValue,
     connectedCountry: nym.connectedExitCountry,
-    running: nym.running
+    configuredCountry: nym.exitCountry,
+    running: nym.running,
+    excludedContinents: nym.autoExcludedContinents,
+    excludedCountries: nym.autoExcludedCountries
   })
   readonly property string usageLine: {
     if (!nym.quotaKnown) return nym.accountSet ? "Fair-use data unavailable" : ""
@@ -159,6 +177,8 @@ Panel {
       entry[prop] = settings[prop]
     }
     entry.splitExclude = Model.asSplitRules(settings ? settings.splitExclude : []).slice()
+    entry.autoExcludedContinents = Model.asContinentIds(settings ? settings.autoExcludedContinents : []).slice()
+    entry.autoExcludedCountries = Model.asCountryCodes(settings ? settings.autoExcludedCountries : []).slice()
     if (overrides) {
       for (var key in overrides) {
         if (key === "id") continue
@@ -167,7 +187,31 @@ Panel {
     }
     if (overrides && overrides.splitExclude !== undefined)
       entry.splitExclude = Model.asSplitRules(overrides.splitExclude).slice()
+    if (overrides && overrides.autoExcludedContinents !== undefined)
+      entry.autoExcludedContinents = Model.asContinentIds(overrides.autoExcludedContinents).slice()
+    if (overrides && overrides.autoExcludedCountries !== undefined)
+      entry.autoExcludedCountries = Model.asCountryCodes(overrides.autoExcludedCountries).slice()
     return entry
+  }
+
+  function persistSettings(overrides) {
+    if (!overrides || typeof overrides !== "object") return
+    for (var key in overrides) {
+      if (settings) settings[key] = overrides[key]
+      if (root.settings) root.settings[key] = overrides[key]
+    }
+    if (!root.bar || !root.bar.shell || typeof root.bar.shell.updateEntryInline !== "function") return
+    root.bar.shell.updateEntryInline(root.moduleName, persistableEntry(overrides))
+  }
+
+  function persistExclusions(continents, countries) {
+    var nextCont = Model.asContinentIds(continents)
+    var nextCountries = Model.asCountryCodes(countries)
+    nym.setCustomAutoExclusions(nextCont, nextCountries)
+    persistSettings({
+      autoExcludedContinents: nextCont,
+      autoExcludedCountries: nextCountries
+    })
   }
 
   function persistSetting(key, val) {
@@ -197,25 +241,35 @@ Panel {
 
   function chooseEntry(code) {
     var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto-custom") {
+      persistSettings({ defaultEntryCountry: "", entryAutoCustom: true })
+      nym.setEntryCountry("auto-custom")
+      return
+    }
     if (raw === "auto" || raw === "auto-foreign" || raw === "random") {
-      persistSetting("defaultEntryCountry", "")
+      persistSettings({ defaultEntryCountry: "", entryAutoCustom: false })
       nym.setEntryCountry(raw)
       return
     }
     persistRecent("entry", code)
-    persistSetting("defaultEntryCountry", code)
+    persistSettings({ defaultEntryCountry: code, entryAutoCustom: false })
     nym.setEntryCountry(code)
   }
 
   function chooseExit(code) {
     var raw = String(code || "").trim().toLowerCase()
+    if (raw === "auto-custom") {
+      persistSettings({ defaultExitCountry: "", exitAutoCustom: true })
+      nym.setExitCountry("auto-custom")
+      return
+    }
     if (raw === "auto" || raw === "auto-foreign" || raw === "random") {
-      persistSetting("defaultExitCountry", "")
+      persistSettings({ defaultExitCountry: "", exitAutoCustom: false })
       nym.setExitCountry(raw)
       return
     }
     persistRecent("exit", code)
-    persistSetting("defaultExitCountry", code)
+    persistSettings({ defaultExitCountry: code, exitAutoCustom: false })
     nym.setExitCountry(code)
   }
 
@@ -335,7 +389,7 @@ Panel {
 
   function moveCursor(dx, dy) {
     cursorActive = true
-    if (currentPage === "split" && level1Loader.item) {
+    if ((currentPage === "split" || currentPage === "exclusions") && level1Loader.item) {
       if (dy !== 0) level1Loader.item.moveRow(dy)
       else if (dx !== 0) level1Loader.item.toggleCurrentRow(dx)
       return
@@ -351,7 +405,7 @@ Panel {
       modeIndex = Math.max(0, Math.min(1, modeIndex + dx))
       return
     }
-    if ((focusSection === "splitNav" || focusSection === "mixnetNav" || focusSection === "settingsNav") && dx > 0) {
+    if ((focusSection === "exclusionsNav" || focusSection === "splitNav" || focusSection === "mixnetNav" || focusSection === "settingsNav") && dx > 0) {
       activateCursor()
       return
     }
@@ -360,7 +414,7 @@ Panel {
     var order = ["header"]
     if (nym.installed && !nym.accountSet) order.push("account")
     if (nym.installed) {
-      order.push("profile", "mode", "entry", "exit")
+      order.push("profile", "mode", "entry", "exit", "exclusionsNav")
       if (splitVisible) order.push("splitNav")
       order.push("mixnetNav", "settingsNav")
     }
@@ -422,7 +476,7 @@ Panel {
   }
 
   function activateCursor() {
-    if (currentPage === "split" && level1Loader.item) {
+    if ((currentPage === "split" || currentPage === "exclusions") && level1Loader.item) {
       level1Loader.item.toggleCurrentRow()
       return
     }
@@ -434,13 +488,14 @@ Panel {
       var presets = ["fastest", "safest", "most-private", "random"]
       var chosen = presets[profileIndex] || "fastest"
       nym.setProfile(chosen)
-      persistSetting("profile", chosen)
+      persistSettings({ profile: chosen, entryAutoCustom: false, exitAutoCustom: false })
     } else if (focusSection === "mode") {
       var nextTwoHop = modeIndex === 0
       nym.setTwoHop(nextTwoHop)
       persistSetting("twoHop", nextTwoHop)
     } else if (focusSection === "entry") entryPicker.open()
     else if (focusSection === "exit") exitPicker.open()
+    else if (focusSection === "exclusionsNav") pushPage("exclusions")
     else if (focusSection === "splitNav") pushPage("split")
     else if (focusSection === "mixnetNav") pushPage("mixnet")
     else if (focusSection === "settingsNav") pushPage("settings")
@@ -479,6 +534,10 @@ Panel {
     id: nym
     settings: root.settings
     onSplitLegacyRulesCleared: function(rules) { root.persistSplitExclude(rules) }
+    onCustomAutoModeCleared: function(kind) {
+      if (kind === "exit") root.persistSetting("exitAutoCustom", false)
+      else root.persistSetting("entryAutoCustom", false)
+    }
   }
 
   ShellIpc {
@@ -578,7 +637,7 @@ Panel {
     }
     function setProfile(name: string): string {
       nym.setProfile(name)
-      root.persistSetting("profile", name)
+      root.persistSettings({ profile: name, entryAutoCustom: false, exitAutoCustom: false })
       return "ok"
     }
     function setGeoExclusion(enabled: string): string {
@@ -632,6 +691,15 @@ Panel {
       root.pushPage("account")
       return "ok"
     }
+    function openAutoExclusions(): string {
+      if (!root.opened) root.open()
+      root.resetStack()
+      root.pushPage("exclusions")
+      return "ok"
+    }
+    function rerollCustomAuto(): string {
+      return nym.rerollCustomAuto() ? "ok" : "No custom auto hop active"
+    }
     function goBack(): string {
       root.popPage()
       return "ok"
@@ -661,7 +729,9 @@ Panel {
         var mode = nym.twoHop ? "Fast (2-hop)" : "Mixnet"
         var eCode = nym.connectedEntryCountry || nym.entryCountry || (nym.entryRandom ? "Random" : "Auto")
         var xCode = nym.connectedExitCountry || nym.exitCountry || (nym.exitRandom ? "Random" : "Auto")
-        return "NymVPN: Connected (" + mode + ", " + eCode + " → " + xCode + ")"
+        var tip = "NymVPN: Connected (" + mode + ", " + eCode + " → " + xCode + ")"
+        if (root.localCountryWarningLine !== "") tip += " · Warning: " + root.localCountryWarningLine
+        return tip
       }
       if (nym.connecting) return "NymVPN: Connecting…"
       return "NymVPN: Disconnected (Right-click to connect)"
@@ -672,9 +742,9 @@ Panel {
           anchors.centerIn: parent
           iconSize: parent.width > 1 ? Math.min(parent.width, parent.height) : Style.bar.iconCanvas
           color: root.barIconColor
-          badgeColor: root.urgent
+          badgeColor: root.hasUrgentAlert ? root.urgent : root.warningColor
           crossed: !nym.active && !nym.connecting
-          warning: nym.quotaWarn || nym.bandwidthExceeded || !nym.accountSet && nym.installed
+          warning: root.hasUrgentAlert || root.hasConnectedLocalWarn
           active: nym.active
           connecting: nym.connecting
           mixnet: !nym.twoHop
@@ -713,7 +783,7 @@ Panel {
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (t === "/" && root.currentPage === "split" && level1Loader.item) {
+        if (t === "/" && (root.currentPage === "split" || root.currentPage === "exclusions") && level1Loader.item) {
           level1Loader.item.focusSearch()
         } else if (t === "t" || t === "T") {
           root.requestToggle()
@@ -784,9 +854,9 @@ Panel {
                     NymVpnIcon {
                       iconSize: Style.font.display
                       color: root.iconColor
-                      badgeColor: root.urgent
+                      badgeColor: root.hasUrgentAlert ? root.urgent : root.warningColor
                       crossed: !nym.active && !nym.connecting
-                      warning: nym.quotaWarn || nym.bandwidthExceeded || !nym.accountSet && nym.installed
+                      warning: root.hasUrgentAlert || root.hasConnectedLocalWarn
                       active: nym.active
                       connecting: nym.connecting
                       mixnet: !nym.twoHop
@@ -1054,6 +1124,7 @@ Panel {
                       }
 
                       Text {
+                        visible: !nym.running
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
@@ -1069,11 +1140,63 @@ Panel {
                           exitRandom: nym.exitRandom,
                           statusText: nym.statusText
                         })
-                        color: nym.running ? root.accent : root.foreground
+                        color: root.foreground
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.bodySmall
-                        font.bold: nym.running
                         elide: Text.ElideRight
+                      }
+
+                      Row {
+                        visible: nym.running
+                        Layout.fillWidth: true
+                        layoutDirection: Qt.LeftToRight
+                        spacing: 0
+
+                        Item {
+                          width: Math.max(0, parent.width - routeSegments.implicitWidth)
+                          height: 1
+                        }
+
+                        Row {
+                          id: routeSegments
+                          spacing: 0
+
+                          Text {
+                            textFormat: Text.PlainText
+                            text: (nym.twoHop ? "Fast" : "Mixnet") + " · "
+                            color: root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.bodySmall
+                            font.bold: true
+                          }
+
+                          Text {
+                            textFormat: Text.PlainText
+                            text: nym.connectedEntryCountry || nym.entryCountry || (nym.entryRandom ? "Random" : "Auto")
+                            color: nym.entryIsUserCountry ? root.warningColor : root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.bodySmall
+                            font.bold: true
+                          }
+
+                          Text {
+                            textFormat: Text.PlainText
+                            text: " → "
+                            color: root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.bodySmall
+                            font.bold: true
+                          }
+
+                          Text {
+                            textFormat: Text.PlainText
+                            text: nym.connectedExitCountry || nym.exitCountry || (nym.exitRandom ? "Random" : "Auto")
+                            color: nym.exitIsUserCountry ? root.warningColor : root.accent
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.bodySmall
+                            font.bold: true
+                          }
+                        }
                       }
                     }
 
@@ -1085,8 +1208,10 @@ Panel {
                     }
 
                     PanelToolTip {
-                      visible: routeHover.containsMouse && nym.statusText !== ""
-                      text: nym.statusText
+                      visible: routeHover.containsMouse && (nym.statusText !== "" || root.localCountryWarningLine !== "")
+                      text: root.localCountryWarningLine !== ""
+                        ? (nym.statusText !== "" ? (nym.statusText + "\nWarning: " + root.localCountryWarningLine) : ("Warning: " + root.localCountryWarningLine))
+                        : nym.statusText
                       fontFamily: root.fontFamily
                     }
                   }
@@ -1345,7 +1470,7 @@ Panel {
                   onChanged: function(value) {
                     if (value === "") return
                     nym.setProfile(value)
-                    root.persistSetting("profile", value)
+                    root.persistSettings({ profile: value, entryAutoCustom: false, exitAutoCustom: false })
                   }
                 }
               }
@@ -1374,7 +1499,8 @@ Panel {
                   placeholderText: "Search entry countries"
                   emptyText: "No entry countries"
                   fontFamily: root.fontFamily
-                  foreground: root.foreground
+                  foreground: (nym.entryIsUserCountry && !entryPicker.popupOpen) ? root.warningColor : root.foreground
+                  accent: nym.entryIsUserCountry ? root.warningColor : root.accent
                   hasCursor: root.cursorActive && root.focusSection === "entry"
                   options: root.entryOptions
                   value: root.entrySelectorValue
@@ -1387,6 +1513,17 @@ Panel {
                   onChanged: function(value) { root.chooseEntry(value) }
                 }
 
+                Text {
+                  visible: nym.entryIsUserCountry && nym.userCountry !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: "󰀪 Entry is in your country (" + nym.userCountry + ")"
+                  color: root.warningColor
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
                 SearchableDropdown {
                   id: exitPicker
                   width: parent.width
@@ -1394,7 +1531,8 @@ Panel {
                   placeholderText: "Search exit countries"
                   emptyText: "No exit countries"
                   fontFamily: root.fontFamily
-                  foreground: root.foreground
+                  foreground: (nym.exitIsUserCountry && !exitPicker.popupOpen) ? root.warningColor : root.foreground
+                  accent: nym.exitIsUserCountry ? root.warningColor : root.accent
                   hasCursor: root.cursorActive && root.focusSection === "exit"
                   options: root.exitOptions
                   value: root.exitSelectorValue
@@ -1405,6 +1543,59 @@ Panel {
                     }
                   }
                   onChanged: function(value) { root.chooseExit(value) }
+                }
+
+                Text {
+                  visible: nym.exitIsUserCountry && nym.userCountry !== ""
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: "󰀪 Exit is in your country (" + nym.userCountry + ")"
+                  color: root.warningColor
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
+                // Inline quick-control strip when Auto · Custom exclusions is active
+                RowLayout {
+                  visible: nym.entryAutoCustom || nym.exitAutoCustom
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: {
+                      var elig = root.customAutoEligibility
+                      if (elig.total > 0 && elig.eligible === 0) return "0 eligible countries — edit exclusions"
+                      var summary = Model.exclusionSummaryText(nym.autoExcludedContinents, nym.autoExcludedCountries, root.customAutoAvailableCountries)
+                      return summary === "None" ? "Custom auto: no exclusions set" : ("Custom auto: " + summary)
+                    }
+                    color: (root.customAutoEligibility.total > 0 && root.customAutoEligibility.eligible === 0) ? root.urgent : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+
+                  Button {
+                    visible: root.customAutoEligibility.eligible > 0
+                    text: "Re-roll"
+                    iconText: "󰑐"
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    foreground: root.foreground
+                    bordered: true
+                    onClicked: nym.rerollCustomAuto()
+                  }
+
+                  Button {
+                    text: "Edit"
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    foreground: root.accent
+                    bordered: true
+                    onClicked: root.pushPage("exclusions")
+                  }
                 }
               }
 
@@ -1418,6 +1609,27 @@ Panel {
                 visible: nym.installed
                 width: parent.width
                 spacing: Style.space(6)
+
+                MenuNavRow {
+                  width: parent.width
+                  iconText: "󰖟"
+                  title: "Auto exclusions"
+                  valueText: Model.exclusionSummaryText(nym.autoExcludedContinents, nym.autoExcludedCountries, root.customAutoAvailableCountries)
+                  valueAccent: (nym.autoExcludedContinents.length > 0 || nym.autoExcludedCountries.length > 0) && root.customAutoEligibility.eligible > 0
+                  valueUrgent: root.customAutoEligibility.total > 0 && root.customAutoEligibility.eligible === 0
+                  hasCursor: root.cursorActive && root.focusSection === "exclusionsNav"
+                  foreground: root.foreground
+                  accent: root.accent
+                  urgent: root.urgent
+                  fontFamily: root.fontFamily
+                  onHovered: function(on) {
+                    if (on) {
+                      root.cursorActive = true
+                      root.focusSection = "exclusionsNav"
+                    }
+                  }
+                  onClicked: root.pushPage("exclusions")
+                }
 
                 MenuNavRow {
                   visible: root.splitVisible
@@ -1505,6 +1717,7 @@ Panel {
             anchors.fill: parent
             active: level1Layer.visible && root.level1Page !== ""
             sourceComponent: {
+              if (root.level1Page === "exclusions") return exclusionsComponent
               if (root.level1Page === "split") return splitComponent
               if (root.level1Page === "mixnet") return mixnetComponent
               if (root.level1Page === "settings") return settingsComponent
@@ -1541,6 +1754,24 @@ Panel {
           }
         }
       }
+    }
+  }
+
+  Component {
+    id: exclusionsComponent
+    AutoExclusionsView {
+      nym: root.service
+      excludedContinents: root.service.autoExcludedContinents
+      excludedCountries: root.service.autoExcludedCountries
+      foreground: root.foreground
+      accent: root.accent
+      urgent: root.urgent
+      warningColor: root.warningColor
+      fontFamily: root.fontFamily
+      onBackRequested: root.popPage()
+      onExclusionsChanged: function(continents, countries) { root.persistExclusions(continents, countries) }
+      onRerollRequested: root.service.rerollCustomAuto()
+      onFocusCatcherRequested: keyCatcher.forceActiveFocus()
     }
   }
 

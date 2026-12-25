@@ -31,6 +31,11 @@
       "customDnsServers": "1.1.1.1 1.0.0.1",
       "defaultEntryCountry": "",
       "defaultExitCountry": "",
+      "userCountry": "",
+      "entryAutoCustom": false,
+      "exitAutoCustom": false,
+      "autoExcludedContinents": [],
+      "autoExcludedCountries": [],
       "autoConnect": false,
       "profile": "fastest",
       "geoExclusion": false,
@@ -124,6 +129,13 @@
         "defaultValue": ""
       },
       {
+        "key": "userCountry",
+        "type": "string",
+        "label": "Your country code (override)",
+        "description": "Two-letter ISO country code used to warn when Entry or Exit matches your country (e.g. NL). Leave empty to auto-detect from system timezone.",
+        "defaultValue": ""
+      },
+      {
         "key": "autoConnect",
         "type": "boolean",
         "label": "Auto-connect on desktop login",
@@ -140,15 +152,15 @@
       {
         "key": "geoExclusion",
         "type": "boolean",
-        "label": "Geo-exclusion proxy bypass",
-        "description": "Bypass the VPN tunnel for traffic destined for specific countries using a local transparent proxy.",
+        "label": "Geo-exclusion (destination traffic bypass)",
+        "description": "Route traffic destined for websites/IPs in supported countries (currently CN and RU only) directly outside NymVPN. Does not exclude VPN gateway servers—use Auto exclusions in the panel for that.",
         "defaultValue": false
       },
       {
         "key": "geoExclusionCountries",
         "type": "string",
-        "label": "Geo-exclusion countries",
-        "description": "Space-separated ISO country codes to bypass (e.g. CN RU).",
+        "label": "Geo-exclusion destination countries",
+        "description": "Space-separated ISO country codes whose destination traffic bypasses NymVPN (limited by nym-vpnd to supported GeoIP lists, currently CN and RU).",
         "defaultValue": ""
       },
       {

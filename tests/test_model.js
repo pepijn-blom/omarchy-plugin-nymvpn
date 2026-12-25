@@ -558,10 +558,12 @@ function testGatewaySelectorAndLocationOptions() {
   assert.strictEqual(Model.gatewaySelectorValue("", true, false, false), "auto")
   assert.strictEqual(Model.gatewaySelectorValue("", true, true, false), "auto-foreign")
   assert.strictEqual(Model.gatewaySelectorValue("", false, false, true), "random")
+  assert.strictEqual(Model.gatewaySelectorValue("CH", false, false, false, true), "auto-custom")
 
   const countries = [
-    { code: "BE", name: "Belgium", count: 3 },
-    { code: "NL", name: "Netherlands", count: 8 }
+    { code: "BE", name: "Belgium", count: 3, highCount: 2 },
+    { code: "CH", name: "Switzerland", count: 6, highCount: 5 },
+    { code: "NL", name: "Netherlands", count: 8, highCount: 8 }
   ]
   const optsAutoConnected = Model.locationOptions(countries, [], {
     kind: "entry",
@@ -573,10 +575,32 @@ function testGatewaySelectorAndLocationOptions() {
   assert.strictEqual(optsAutoConnected[0].label, "Auto · Netherlands")
   assert.strictEqual(optsAutoConnected[1].value, "auto-foreign")
   assert.strictEqual(optsAutoConnected[1].label, "Auto · Different jurisdiction")
-  assert.strictEqual(optsAutoConnected[2].value, "random")
-  assert.strictEqual(optsAutoConnected[2].label, "Random")
-  assert.strictEqual(optsAutoConnected[3].value, "BE")
-  assert.strictEqual(optsAutoConnected[4].value, "NL")
+  assert.strictEqual(optsAutoConnected[2].value, "auto-custom")
+  assert.strictEqual(optsAutoConnected[2].label, "Auto · Custom exclusions")
+  assert.strictEqual(optsAutoConnected[3].value, "random")
+  assert.strictEqual(optsAutoConnected[3].label, "Random")
+  assert.strictEqual(optsAutoConnected[4].value, "BE")
+  assert.strictEqual(optsAutoConnected[5].value, "NL")
+  assert.strictEqual(optsAutoConnected[6].value, "CH")
+
+  const optsCustomDisconnected = Model.locationOptions(countries, [], {
+    kind: "exit",
+    selectedValue: "auto-custom",
+    configuredCountry: "CH",
+    running: false,
+    excludedContinents: [],
+    excludedCountries: ["NL"]
+  })
+  assert.strictEqual(optsCustomDisconnected[2].label, "Auto (Custom) · Switzerland")
+  assert.strictEqual(optsCustomDisconnected[2].description, "Excludes 1 · 2 eligible")
+
+  const optsCustomAllExcluded = Model.locationOptions(countries, [], {
+    kind: "exit",
+    selectedValue: "auto-custom",
+    excludedContinents: ["europe"],
+    excludedCountries: []
+  })
+  assert.strictEqual(optsCustomAllExcluded[2].description, "0 eligible — adjust exclusions")
 
   const optsForeignConnected = Model.locationOptions(countries, [], {
     kind: "exit",
@@ -596,6 +620,183 @@ function testGatewaySelectorAndLocationOptions() {
     entryRandom: false,
     exitRandom: true
   }), "Fast · NL → BE")
+}
+
+function testCustomAutoExclusionsAndPresets() {
+  // Array-like QML settings handling
+  assert.deepStrictEqual(Model.asCountryCodes({ 0: "us", 1: "GB", 2: "bad", length: 3 }), ["US", "GB"])
+  assert.deepStrictEqual(Model.asContinentIds({ 0: "Europe", 1: "asia", 2: "mars", length: 3 }), ["europe", "asia"])
+  assert.strictEqual(Model.continentForCountry("CH"), "europe")
+  assert.strictEqual(Model.continentForCountry("US"), "north-america")
+  assert.strictEqual(Model.continentForCountry("BR"), "south-america")
+  assert.strictEqual(Model.continentForCountry("JP"), "asia")
+  assert.strictEqual(Model.continentForCountry("ZA"), "africa")
+  assert.strictEqual(Model.continentForCountry("AU"), "oceania")
+  assert.strictEqual(Model.continentForCountry("ZZ"), "other")
+
+  const sampleCountries = [
+    { code: "CH", name: "Switzerland", count: 6, highCount: 5 },
+    { code: "IS", name: "Iceland", count: 2, highCount: 2 },
+    { code: "DE", name: "Germany", count: 20, highCount: 15 },
+    { code: "NL", name: "Netherlands", count: 12, highCount: 10 },
+    { code: "US", name: "United States", count: 30, highCount: 25 },
+    { code: "GB", name: "United Kingdom", count: 10, highCount: 8 },
+    { code: "AE", name: "United Arab Emirates", count: 2, highCount: 0 },
+    { code: "JP", name: "Japan", count: 4, highCount: 0 }
+  ]
+
+  // Toggle whole continent on -> excludes Europe, cleans redundant European individual codes
+  const contOn = Model.toggleContinentExclusion([], ["DE", "US"], "europe", sampleCountries)
+  assert.deepStrictEqual(contOn.continents, ["europe"])
+  assert.deepStrictEqual(contOn.countries, ["US"])
+  const setContOn = Model.effectiveExcludedSet(contOn.continents, contOn.countries, sampleCountries)
+  assert.strictEqual(setContOn.CH, true)
+  assert.strictEqual(setContOn.IS, true)
+  assert.strictEqual(setContOn.US, true)
+  assert.strictEqual(setContOn.JP, undefined)
+
+  // Un-excluding one country (CH) inside an excluded continent expands Europe minus CH
+  const unexCH = Model.toggleCountryExclusion(contOn.continents, contOn.countries, "CH", sampleCountries)
+  assert.deepStrictEqual(unexCH.continents, [])
+  assert.ok(unexCH.countries.indexOf("CH") < 0)
+  assert.ok(unexCH.countries.indexOf("DE") >= 0)
+  assert.ok(unexCH.countries.indexOf("IS") >= 0)
+  assert.ok(unexCH.countries.indexOf("US") >= 0)
+
+  // Toggle continent off clears continent and its countries while keeping US
+  const contOff = Model.toggleContinentExclusion(contOn.continents, contOn.countries, "europe", sampleCountries)
+  assert.deepStrictEqual(contOff.continents, [])
+  assert.deepStrictEqual(contOff.countries, ["US"])
+
+  // Explicit Allow on a partial continent clears all European countries while keeping US
+  const clearPartial = Model.setContinentExclusion([], ["DE", "NL", "US"], "europe", false, sampleCountries)
+  assert.deepStrictEqual(clearPartial.continents, [])
+  assert.deepStrictEqual(clearPartial.countries, ["US"])
+
+  // Presets: 5 Eyes -> 14 Eyes partial -> 14 Eyes all -> toggle 5 Eyes off -> 14 Eyes partial
+  assert.strictEqual(Model.EXCLUSION_PRESETS.length, 6)
+  const with5 = Model.togglePresetExclusion([], [], "five-eyes", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("five-eyes", with5.continents, with5.countries, sampleCountries).state, "all")
+  assert.strictEqual(Model.presetExclusionState("fourteen-eyes", with5.continents, with5.countries, sampleCountries).state, "partial")
+
+  const with14 = Model.togglePresetExclusion(with5.continents, with5.countries, "fourteen-eyes", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("fourteen-eyes", with14.continents, with14.countries, sampleCountries).state, "all")
+  assert.strictEqual(Model.presetExclusionState("five-eyes", with14.continents, with14.countries, sampleCountries).state, "all")
+
+  const without5 = Model.togglePresetExclusion(with14.continents, with14.countries, "five-eyes", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("five-eyes", without5.continents, without5.countries, sampleCountries).state, "off")
+  assert.strictEqual(Model.presetExclusionState("fourteen-eyes", without5.continents, without5.countries, sampleCountries).state, "partial")
+  assert.ok(without5.countries.indexOf("DE") >= 0)
+  assert.ok(without5.countries.indexOf("US") < 0)
+
+  // Un-excluding preset that overlaps an excluded continent expands cleanly
+  const withAllEuropeAndNA = { continents: ["europe", "north-america", "oceania"], countries: [] }
+  assert.strictEqual(Model.presetExclusionState("five-eyes", withAllEuropeAndNA.continents, [], sampleCountries).state, "all")
+  const unexFiveFromCont = Model.togglePresetExclusion(withAllEuropeAndNA.continents, [], "five-eyes", sampleCountries)
+  const setAfter = Model.effectiveExcludedSet(unexFiveFromCont.continents, unexFiveFromCont.countries, sampleCountries)
+  assert.strictEqual(setAfter.US, undefined)
+  assert.strictEqual(setAfter.GB, undefined)
+  assert.strictEqual(setAfter.AU, undefined)
+  assert.strictEqual(setAfter.DE, true)
+
+  // ISP Porn Blocks & Age-Verification presets exist and work independently
+  const porn = Model.togglePresetExclusion([], [], "isp-porn-blocks", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("isp-porn-blocks", porn.continents, porn.countries, sampleCountries).state, "all")
+  assert.strictEqual(Model.effectiveExcludedSet(porn.continents, porn.countries, sampleCountries).AE, true)
+  const age = Model.togglePresetExclusion([], [], "age-verification", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("age-verification", age.continents, age.countries, sampleCountries).state, "all")
+  assert.strictEqual(Model.effectiveExcludedSet(age.continents, age.countries, sampleCountries).GB, true)
+
+  // Anti-Piracy Laws preset excludes high-enforcement jurisdictions while keeping CH/IS allowed
+  const piracy = Model.togglePresetExclusion([], [], "anti-piracy", sampleCountries)
+  assert.strictEqual(Model.presetExclusionState("anti-piracy", piracy.continents, piracy.countries, sampleCountries).state, "all")
+  const piracySet = Model.effectiveExcludedSet(piracy.continents, piracy.countries, sampleCountries)
+  assert.strictEqual(piracySet.DE, true)
+  assert.strictEqual(piracySet.US, true)
+  assert.strictEqual(piracySet.JP, true)
+  assert.strictEqual(piracySet.NL, undefined)
+  assert.strictEqual(piracySet.CH, undefined)
+  assert.strictEqual(piracySet.IS, undefined)
+
+  // Eligibility & summary
+  assert.strictEqual(Model.exclusionSummaryText([], [], sampleCountries), "None")
+  assert.strictEqual(Model.exclusionSummaryText([], ["US", "GB"], sampleCountries), "2 excluded · 6 left")
+  assert.strictEqual(
+    Model.exclusionSummaryText(["europe", "north-america", "asia"], [], sampleCountries),
+    "All excluded!"
+  )
+
+  // Catalog & filtering (including markup-shaped country names preserved safely)
+  const markupCountries = sampleCountries.concat([{ code: "RO", name: "<b>Romania</b>", count: 2, highCount: 1 }])
+  const cat = Model.buildExclusionCatalog(markupCountries, [], ["US", "CN"])
+  const contTab = Model.filterExclusionCatalog(cat, "continents", "")
+  assert.strictEqual(contTab.length, 6)
+  const searchRO = Model.filterExclusionCatalog(cat, "countries", "romania")
+  assert.strictEqual(searchRO.length, 1)
+  assert.strictEqual(searchRO[0].name, "<b>Romania</b>")
+  const excludedTab = Model.filterExclusionCatalog(cat, "excluded", "")
+  assert.strictEqual(excludedTab.length, 2)
+  assert.strictEqual(excludedTab[0].code, "US") // available first
+  assert.strictEqual(excludedTab[1].code, "CN") // off-network fallback named "China"
+  assert.strictEqual(excludedTab[1].name, "China")
+  const europeOnly = Model.filterExclusionCatalog(cat, "countries", "", "europe")
+  assert.ok(europeOnly.every(function(item) { return item.continentId === "europe" }))
+
+  // pickCustomAutoCountry: prefers High-score tier, avoids excluded & opposite hop, supports reroll
+  const pickedHigh = Model.pickCustomAutoCountry(sampleCountries, [], ["DE", "NL", "US", "GB"], {
+    avoidCountry: "CH",
+    rng: function() { return 0.0 }
+  })
+  assert.strictEqual(pickedHigh.code, "IS")
+  assert.strictEqual(pickedHigh.tier, "high")
+  assert.strictEqual(pickedHigh.eligibleCount, 4)
+  assert.strictEqual(pickedHigh.highEligibleCount, 2)
+  assert.strictEqual(pickedHigh.sameHopFallback, false)
+
+  // Reroll avoids preferDifferentFrom when >= 2 high candidates exist
+  const rerolled = Model.pickCustomAutoCountry(sampleCountries, [], ["DE", "NL", "US", "GB"], {
+    preferDifferentFrom: "CH",
+    rng: function() { return 0.0 }
+  })
+  assert.strictEqual(rerolled.code, "IS")
+
+  // Falls back to non-High eligible countries when no High-score countries remain
+  const fallbackTier = Model.pickCustomAutoCountry(sampleCountries, ["europe", "north-america"], [], {
+    rng: function() { return 0.0 }
+  })
+  assert.strictEqual(fallbackTier.tier, "any")
+  assert.ok(fallbackTier.code === "AE" || fallbackTier.code === "JP")
+
+  // 1 eligible country with avoidCountry triggers sameHopFallback
+  const single = Model.pickCustomAutoCountry(sampleCountries, ["north-america", "asia"], ["CH", "DE", "NL", "GB"], {
+    avoidCountry: "IS",
+    rng: function() { return 0.0 }
+  })
+  assert.strictEqual(single.code, "IS")
+  assert.strictEqual(single.sameHopFallback, true)
+
+  // 0 eligible countries
+  const none = Model.pickCustomAutoCountry(sampleCountries, ["europe", "north-america", "asia"], [])
+  assert.strictEqual(none.code, "")
+  assert.strictEqual(none.tier, "none")
+  assert.strictEqual(none.eligibleCount, 0)
+
+  // deriveProfileState treats entryAutoCustom/exitAutoCustom as custom
+  assert.strictEqual(Model.deriveProfileState({
+    twoHop: true,
+    entryAutoCustom: true
+  }), "custom")
+
+  // User country detection override & match helpers
+  assert.strictEqual(Model.effectiveUserCountry("nl", "DE"), "NL")
+  assert.strictEqual(Model.effectiveUserCountry("", "nl"), "NL")
+  assert.strictEqual(Model.effectiveUserCountry("bad", ""), "")
+  assert.strictEqual(Model.isUserCountryMatch("NL", "", false, "NL"), true)
+  assert.strictEqual(Model.isUserCountryMatch("DE", "", false, "NL"), false)
+  assert.strictEqual(Model.isUserCountryMatch("", "NL", true, "NL"), true)
+  assert.strictEqual(Model.isUserCountryMatch("NL", "CH", true, "NL"), false)
+  assert.strictEqual(Model.isUserCountryMatch("", "", false, "NL"), false)
+  assert.strictEqual(Model.isUserCountryMatch("NL", "NL", true, ""), false)
 }
 
 testParseStatusDefaults()
@@ -632,4 +833,5 @@ testSplitCatalogAndFiltering()
 testValidators()
 testParseIpcBool()
 testGatewaySelectorAndLocationOptions()
+testCustomAutoExclusionsAndPresets()
 console.log("ok")
