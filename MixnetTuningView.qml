@@ -58,7 +58,12 @@ Item {
     draftDisableBgCover !== false ||
     draftMessageDelay !== 20 ||
     draftLoopCoverDelay !== 200 ||
-    draftPacketDelay !== 15
+    draftPacketDelay !== 15 ||
+    currentDaemonDisablePoisson !== false ||
+    currentDaemonDisableBg !== false ||
+    currentDaemonMessageDelay !== 20 ||
+    currentDaemonLoopDelay !== 200 ||
+    currentDaemonPacketDelay !== 15
 
   function syncDraftsFromDaemon() {
     draftDisablePoisson = currentDaemonDisablePoisson
@@ -70,15 +75,15 @@ Item {
   }
 
   function continuousStopForDelay(ms) {
-    if (ms <= 10) return 0
-    if (ms <= 20) return 1
+    if (ms >= 25) return 0
+    if (ms >= 15) return 1
     return 2
   }
 
   function continuousDelayForStop(idx) {
-    if (idx <= 0) return 10
+    if (idx <= 0) return 30
     if (idx === 1) return 20
-    return 30
+    return 10
   }
 
   function bgStopForDelay(ms) {
@@ -321,14 +326,14 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   textFormat: Text.PlainText
-                  text: "Faster"
+                  text: "Slower"
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: "Slower"
+                  text: "Faster"
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -355,9 +360,9 @@ Item {
 
                 Repeater {
                   model: [
-                    { delay: 10, title: "High", sub: "2 Mbps", align: Text.AlignLeft },
+                    { delay: 30, title: "Low", sub: "0.7 Mbps", align: Text.AlignLeft },
                     { delay: 20, title: "Balanced", sub: "1 Mbps", align: Text.AlignHCenter },
-                    { delay: 30, title: "Low", sub: "0.7 Mbps", align: Text.AlignRight }
+                    { delay: 10, title: "High", sub: "2 Mbps", align: Text.AlignRight }
                   ]
 
                   MouseArea {
@@ -664,23 +669,51 @@ Item {
             }
           }
         }
+      }
+    }
 
-        // Actions
+    // Sticky actions footer (always visible without scrolling)
+    Rectangle {
+      Layout.fillWidth: true
+      height: 1
+      color: root.foreground
+      opacity: 0.12
+    }
+
+    ColumnLayout {
+      Layout.fillWidth: true
+      spacing: Style.space(6)
+
+      Button {
+        Layout.fillWidth: true
+        text: "Save custom settings"
+        foreground: root.accent
+        fontFamily: root.fontFamily
+        fontSize: Style.font.bodySmall
+        bordered: true
+        enabled: root.hasUnsavedChanges
+        opacity: enabled ? 1.0 : 0.45
+        onClicked: root.saveDrafts()
+      }
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
         Button {
-          width: parent.width
-          text: "Save custom settings"
-          foreground: root.accent
+          visible: root.hasUnsavedChanges
+          Layout.fillWidth: true
+          text: "Discard changes"
+          foreground: root.dim
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
           bordered: true
-          enabled: root.hasUnsavedChanges
-          opacity: enabled ? 1.0 : 0.45
-          onClicked: root.saveDrafts()
+          onClicked: root.syncDraftsFromDaemon()
         }
 
         Button {
-          width: parent.width
-          text: "Restore default settings"
+          Layout.fillWidth: true
+          text: "Reset to defaults"
           foreground: root.foreground
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
